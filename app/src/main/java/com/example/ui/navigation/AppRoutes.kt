@@ -183,6 +183,7 @@ fun AuthenticatedAppShell(
 
   val isAdminVerified by mainVm.isAdminVerified.collectAsStateWithLifecycle()
   val roleVerificationComplete by mainVm.roleVerificationComplete.collectAsStateWithLifecycle()
+  val adminVerificationError by mainVm.adminVerificationError.collectAsStateWithLifecycle()
   val activeRole by mainVm.activeRole.collectAsStateWithLifecycle()
   val userProfileState by mainVm.userProfileState.collectAsStateWithLifecycle()
   val settings by mainVm.institutionSettings.collectAsStateWithLifecycle()
@@ -302,6 +303,15 @@ fun AuthenticatedAppShell(
     }
     is UiState.Success -> {
       val profile = state.data
+      if (mainVm.currentUserId == JyCatalogDefaults.SINGLE_ADMIN_UID && !isAdminVerified) {
+        OwnerReauthenticationRequiredScreen(
+          reason =
+            adminVerificationError
+              ?: "Administrator authentication requires signing in via Administrator Login with username '${JyCatalogDefaults.ADMIN_USERNAME}' and verified backend validation. Please sign out and sign in again.",
+          onSignOutAndReverify = onSignOut,
+        )
+        return
+      }
       if (profile == null && !isAdminVerified) {
         StudentRegistrationScreen(
           defaultEmail = mainVm.currentUserEmail,
@@ -1061,6 +1071,7 @@ fun AuthenticatedAppShell(
                         onSaveSettings = { updated -> mainVm.saveInstitutionSettings(updated) },
                         onSeedDefaults = { mainVm.seedDefaultProgrammesNow() },
                         onOpenServices = { currentRoute = AppRoutes.SERVICES },
+                        onRequireRelogin = onSignOut,
                         onNotify = { msg -> mainVm.postFeedback(msg) },
                       )
                     }
@@ -1324,12 +1335,62 @@ fun AdminAccessDeniedScreen(onReturnHome: () -> Unit) {
           color = MaterialTheme.colorScheme.onErrorContainer,
         )
         Text(
-          "This workspace is restricted strictly to the authenticated JY-Computers Owner Administrator.",
+          "Access denied. You are not authorized to access the Administrator Module.",
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onErrorContainer,
+          textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
         OutlinedButton(onClick = onReturnHome) {
           Text("Return to My Portal")
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun OwnerReauthenticationRequiredScreen(
+  reason: String,
+  onSignOutAndReverify: () -> Unit,
+) {
+  Box(
+    modifier = Modifier.fillMaxSize().padding(24.dp).testTag("owner_reauth_required_screen"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Card(
+      shape = RoundedCornerShape(20.dp),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        OfficialJyLogoBadge(size = 72.dp, cornerRadius = 16.dp)
+        Icon(
+          Icons.Filled.AdminPanelSettings,
+          contentDescription = "Administrator re-authentication required",
+          tint = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          "Administrator Verification Required",
+          style = MaterialTheme.typography.titleLarge,
+          fontWeight = FontWeight.Bold,
+        )
+        Text(
+          reason,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+          onClick = onSignOutAndReverify,
+          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_reauth_signout_button"),
+        ) {
+          Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Sign Out & Re-Verify Administrator")
         }
       }
     }

@@ -7,6 +7,7 @@ import com.example.data.model.AppNotification
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatReport
 import com.example.data.model.ChatRoom
+import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.firebase.Firebase
@@ -24,7 +25,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class CommunicationRepository(private val db: FirebaseFirestore) {
+class CommunicationRepository(
+  private val db: FirebaseFirestore,
+) {
   constructor(
     context: Context
   ) : this(
@@ -37,7 +40,10 @@ class CommunicationRepository(private val db: FirebaseFirestore) {
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
-      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+      ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+
+  private suspend fun requireAdminAccess(): Result<String> =
+    AdminAuthClient.verifyCurrentAdminAccess(auth)
 
   fun observeAnnouncements(): Flow<List<Announcement>> = flow {
     requireUserId()
@@ -64,7 +70,9 @@ class CommunicationRepository(private val db: FirebaseFirestore) {
     eventDate: String,
     authorName: String,
   ): Result<Unit> {
-    val uid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val uid = adminCheck.getOrThrow()
     val docRef = db.collection("announcements").document()
     return try {
       docRef
@@ -92,7 +100,8 @@ class CommunicationRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun deleteAnnouncement(announcementId: String): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef = db.collection("announcements").document(announcementId)
     return try {
       docRef.delete().await()
@@ -418,7 +427,7 @@ class CommunicationRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeChatReportsAdmin(): Flow<List<ChatReport>> = flow {
-    requireUserId()
+    requireAdminAccess().getOrThrow()
     emitAll(
       db.collection("chat_reports")
         .snapshots()
@@ -439,7 +448,8 @@ class CommunicationRepository(private val db: FirebaseFirestore) {
     deleteMessage: Boolean,
     status: String,
   ): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val reportRef = db.collection("chat_reports").document(report.id)
     return try {
       val batch = db.batch()

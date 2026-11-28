@@ -6,25 +6,41 @@ import com.example.data.model.Programme
 import com.example.data.model.UserProfile
 import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.AdminAuthResult
+import com.example.data.remote.GatewayVerificationResult
+import com.example.data.remote.PaymentGatewayClient
 import com.example.data.repository.CourseAndAcademicRepository
+import com.example.data.repository.FinanceRepository
 import com.example.data.repository.ProfileAndSettingsRepository
+import com.example.ui.viewmodel.JyMainViewModel
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
 /**
- * Option A security verification suite covering JY-COMPUTERS Exclusive Owner Google Sign-In
- * (`joshua.dangana@gmail.com`) + Firebase custom claims (`jySingleAdmin = true`, `role = "admin"`),
- * single-administrator enforcement, student/instructor isolation, and Firestore rules.
+ * Single-Owner Administrator security verification suite covering JY-COMPUTERS Username + Password
+ * (`jyadmin`) authentication, server-minted Firebase Custom Tokens carrying `{ jySingleAdmin: true, role: "admin" }`,
+ * fail-closed backend verification, single-administrator pinning (`msUb7EcbUye0HyBqCNMe7FCIKvA3`),
+ * rejection of student/Google/legacy-superadmin sessions, PaymentGatewayClient Bearer auth, and strict Firestore rules.
  */
 class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
 
@@ -38,22 +54,102 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     AdminAuthClient.logout(auth)
   }
 
-  // TEST 1: Valid owner Google Sign-In + server custom claims grants admin access
+  // TEST 1: Fail-closed defaults, endpoint validation, and full username/password + Custom Token login flow
   @Test
-  fun test1_validOwnerGoogleSignInWithClaims_authenticatesSingleAdminAndGrantsAccess() = runBlocking {
+  fun test1_validAdminLoginWithCustomTokenAndClaims_grantsVerifiedOwnerAccess() = runBlocking {
+    assertFalse(AdminAuthClient.isBackendEndpointConfigured(""))
+    assertFalse(AdminAuthClient.isBackendEndpointConfigured("MY_ADMIN_AUTH_ENDPOINT_URL"))
+    assertFalse(AdminAuthClient.isBackendEndpointConfigured("http://admin.jycomputers.com"))
+    assertTrue(AdminAuthClient.isBackendEndpointConfigured("https://admin.jycomputers.com"))
+    assertTrue(AdminAuthClient.isBackendEndpointConfigured("http://127.0.0.1:8080"))
+
+    // Blank credentials fail locally without hitting backend
+    val blankAttempt =
+      AdminAuthClient.loginWithUsernameAndPassword(
+        username = "   ",
+        password = "",
+        firebaseAuth = auth,
+        explicitEndpointOverride = "https://admin-auth.test.invalid",
+      )
+    assertTrue("Blank credentials must return Failed", blankAttempt is AdminAuthResult.Failed)
+    assertFalse(AdminAuthClient.hasActiveSession())
+
+    // Without active backend/debug session, pinned custom token alone fails closed on client
     val ownerUid = signInSingleOwnerAdmin()
-    val result =
+    assertFalse(
+      "Strict syncDirectFirebaseSession without backend must return false",
+      AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth),
+    )
+    val strictProfileRepo = ProfileAndSettingsRepository(firestore)
+    assertFalse("Strict isUidAdmin must fail without active backend session", strictProfileRepo.isUidAdmin(ownerUid))
+
+    // Sign out before testing full POST /admin/login -> signInWithCustomToken flow
+    auth.signOut()
+
+    val validCustomToken =
+      createEmulatorCustomToken(
+        uid = JyCatalogDefaults.SINGLE_ADMIN_UID,
+        claims =
+          mapOf(
+            JyCatalogDefaults.ADMIN_CLAIM_KEY to true,
+            "role" to JyCatalogDefaults.REQUIRED_ADMIN_ROLE,
+          ),
+      )
+    val nowMs = System.currentTimeMillis()
+    var capturedLoginJson: JSONObject? = null
+    val mockClient =
+      OkHttpClient.Builder()
+        .addInterceptor { chain ->
+          val req = chain.request()
+          val sink = Buffer()
+          req.body?.writeTo(sink)
+          capturedLoginJson = runCatching { JSONObject(sink.readUtf8()) }.getOrNull()
+          val (code, bodyJson) =
+            when (req.url.encodedPath) {
+              "/admin/login" ->
+                200 to
+                  JSONObject()
+                    .put("authenticated", true)
+                    .put("uid", JyCatalogDefaults.SINGLE_ADMIN_UID)
+                    .put("username", JyCatalogDefaults.ADMIN_USERNAME)
+                    .put("customToken", validCustomToken)
+                    .put("sessionToken", "mock_admin_sess_1")
+                    .put("csrfToken", "csrf_admin_1")
+                    .put("expiresAtMs", nowMs + 3_600_000L)
+                    .put("inactivityTimeoutMs", 1_800_000L)
+                    .put("sessionVersion", 1)
+                    .toString()
+              "/admin/logout" -> 200 to """{"ok":true}"""
+              else -> 404 to """{"error":"Not found"}"""
+            }
+          Response.Builder()
+            .request(req)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("Mock")
+            .body(bodyJson.toResponseBody("application/json".toMediaType()))
+            .build()
+        }
+        .build()
+
+    AdminAuthClient.endpointOverride = "https://admin-auth.test.invalid"
+    AdminAuthClient.httpClientOverride = mockClient
+
+    val loginRes =
       withTimeout(TIMEOUT_MS) {
-        AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
+        AdminAuthClient.loginWithUsernameAndPassword(
+          username = JyCatalogDefaults.ADMIN_USERNAME,
+          password = "StrongOwnerPass!2026",
+          firebaseAuth = auth,
+        )
       }
-
-    assertTrue("Expected Success, got $result", result is AdminAuthResult.Success)
-    assertEquals(JyCatalogDefaults.SINGLE_ADMIN_UID, ownerUid)
-    assertEquals(JyCatalogDefaults.SINGLE_ADMIN_UID, (result as AdminAuthResult.Success).uid)
-    assertTrue("In-memory admin session must be active", AdminAuthClient.hasActiveSession())
-
-    val profileRepo = ProfileAndSettingsRepository(firestore)
-    assertTrue("Owner admin UID + custom claims must pass isUidAdmin", profileRepo.isUidAdmin(ownerUid))
+    assertTrue("Expected Success from custom-token admin login, got $loginRes", loginRes is AdminAuthResult.Success)
+    assertEquals(JyCatalogDefaults.ADMIN_USERNAME, capturedLoginJson?.optString("username"))
+    assertTrue(capturedLoginJson?.has("deviceInfo") == true)
+    assertFalse(capturedLoginJson?.optJSONObject("deviceInfo")?.has("password") == true)
+    assertTrue(AdminAuthClient.hasActiveSession())
+    assertEquals(JyCatalogDefaults.SINGLE_ADMIN_UID, auth.currentUser?.uid)
+    assertTrue(strictProfileRepo.isUidAdmin(JyCatalogDefaults.SINGLE_ADMIN_UID))
 
     val academicRepo = CourseAndAcademicRepository(firestore)
     val saveProgRes =
@@ -68,30 +164,179 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
           )
         )
       }
-    assertTrue("Owner admin must be allowed to manage programmes", saveProgRes.isSuccess)
+    assertTrue(
+      "Firestore rules must allow admin write with custom token + {jySingleAdmin:true, role:admin}: ${saveProgRes.exceptionOrNull()}",
+      saveProgRes.isSuccess,
+    )
   }
 
-  // TEST 2: Owner Google Sign-In WITHOUT custom claims fails cleanly and signs out
+  // TEST 1B: Invalid password, wrong username, lockout (429), and unprovisioned backend (503) fail closed
   @Test
-  fun test2_ownerGoogleAccountWithoutClaims_isRejectedAndSignedOut() = runBlocking {
-    val uidWithoutClaims =
-      signInGoogleUserInEmulator(
-        email = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
-        subject = "owner_no_claims_sub",
-        emailVerified = true,
-        customAttributesJson = "{}",
+  fun test1b_invalidCredentialsLockoutAndSetupRequired_failClosed() = runBlocking {
+    var mode = "invalid"
+    val mockClient =
+      OkHttpClient.Builder()
+        .addInterceptor { chain ->
+          val req = chain.request()
+          val (code, bodyJson) =
+            when (mode) {
+              "invalid" -> 401 to """{"error":"Invalid administrator username or password."}"""
+              "locked" -> 429 to """{"error":"Too many failed login attempts.","retryAfterSeconds":900}"""
+              "setup" -> 503 to """{"error":"Administrator credentials have not been provisioned yet."}"""
+              else -> 500 to """{"error":"Internal error"}"""
+            }
+          Response.Builder()
+            .request(req)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("Mock")
+            .body(bodyJson.toResponseBody("application/json".toMediaType()))
+            .build()
+        }
+        .build()
+
+    AdminAuthClient.endpointOverride = "https://admin-auth.test.invalid"
+    AdminAuthClient.httpClientOverride = mockClient
+
+    val wrongPass =
+      AdminAuthClient.loginWithUsernameAndPassword(
+        username = JyCatalogDefaults.ADMIN_USERNAME,
+        password = "WrongPassword123!",
+        firebaseAuth = auth,
       )
+    assertTrue("Expected Failed on 401, got $wrongPass", wrongPass is AdminAuthResult.Failed)
+    assertEquals("Invalid administrator username or password.", (wrongPass as AdminAuthResult.Failed).message)
+    assertFalse(AdminAuthClient.hasActiveSession())
+    assertNull(auth.currentUser)
+
+    mode = "locked"
+    val locked =
+      AdminAuthClient.loginWithUsernameAndPassword(
+        username = "otheruser",
+        password = "WrongPassword123!",
+        firebaseAuth = auth,
+      )
+    assertTrue("Expected LockedOut on 429, got $locked", locked is AdminAuthResult.LockedOut)
+    assertEquals(900L, (locked as AdminAuthResult.LockedOut).retryAfterSeconds)
+
+    mode = "setup"
+    val setup =
+      AdminAuthClient.loginWithUsernameAndPassword(
+        username = JyCatalogDefaults.ADMIN_USERNAME,
+        password = "StrongOwnerPass!2026",
+        firebaseAuth = auth,
+      )
+    assertTrue("Expected SetupRequired on 503 provisioned error, got $setup", setup is AdminAuthResult.SetupRequired)
+  }
+
+  // TEST 2: Pinned owner custom token WITHOUT `{ jySingleAdmin: true, role: "admin" }` fails everywhere
+  @Test
+  fun test2_ownerCustomTokenWithoutClaims_isRejectedEverywhere() = runBlocking {
+    val uidWithoutClaims =
+      signInSingleOwnerAdmin(
+        claims = emptyMap(),
+      )
+
+    AdminAuthClient.allowDebugDirectSessionForTests = true
+    assertFalse("Custom token without admin claims must fail syncDirectFirebaseSession", AdminAuthClient.syncDirectFirebaseSession(auth))
+    assertTrue("Custom token without admin claims must fail verifyCurrentAdminAccess", AdminAuthClient.verifyCurrentAdminAccess(auth).isFailure)
 
     val profileRepo = ProfileAndSettingsRepository(firestore)
     assertFalse("Owner without claims must fail isUidAdmin", profileRepo.isUidAdmin(uidWithoutClaims))
 
-    val verifyRes =
+    var firestoreDenied = false
+    try {
       withTimeout(TIMEOUT_MS) {
-        AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
+        firestore
+          .collection("settings")
+          .document("institution")
+          .set(
+            mapOf(
+              "institutionName" to "No Claims Attempt",
+              "opayAccountName" to "Fake",
+              "opayAccountNumber" to "0000000000",
+              "activeSession" to "2026",
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
       }
-    assertTrue("Expected Failed without custom claims, got $verifyRes", verifyRes is AdminAuthResult.Failed)
-    assertFalse("Client admin session must stay inactive", AdminAuthClient.hasActiveSession())
-    assertTrue("Unauthorized user must be signed out immediately", auth.currentUser == null)
+    } catch (e: Exception) {
+      firestoreDenied = e.unwrapFirestoreException()?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+    }
+    assertTrue("Firestore rules must reject custom token without jySingleAdmin & role=admin", firestoreDenied)
+  }
+
+  // TEST 2B: Old `superadmin`-only claims and Google Sign-In provider for admin are rejected everywhere
+  @Test
+  fun test2b_oldSuperadminOnlyClaims_andGoogleSignInProvider_areRejectedEverywhere() = runBlocking {
+    val profileRepo = ProfileAndSettingsRepository(firestore)
+    AdminAuthClient.allowDebugDirectSessionForTests = true
+
+    // Case A: Custom token carrying legacy `{ admin: true, role: "superadmin" }` without `{ jySingleAdmin: true, role: "admin" }`
+    val legacyUid =
+      signInSingleOwnerAdmin(
+        claims = mapOf("admin" to true, "role" to "superadmin"),
+      )
+    assertFalse("Old superadmin-only claims must fail isUidAdmin", profileRepo.isUidAdmin(legacyUid))
+    assertFalse("Old superadmin-only claims must fail syncDirectFirebaseSession", AdminAuthClient.syncDirectFirebaseSession(auth))
+
+    var legacyDenied = false
+    try {
+      withTimeout(TIMEOUT_MS) {
+        firestore
+          .collection("settings")
+          .document("institution")
+          .set(
+            mapOf(
+              "institutionName" to "Old Superadmin Attempt",
+              "opayAccountName" to "Fake",
+              "opayAccountNumber" to "0000000000",
+              "activeSession" to "2026",
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+    } catch (e: Exception) {
+      legacyDenied = e.unwrapFirestoreException()?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+    }
+    assertTrue("Firestore rules must reject old superadmin-only claims", legacyDenied)
+
+    // Case B: Google Sign-In (`google.com` provider) even on pinned owner UID with `{ jySingleAdmin: true, role: "admin" }`
+    clearAuthEmulatorAccounts()
+    val googleOwnerUid =
+      signInGoogleUserInEmulator(
+        email = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
+        subject = "owner_google_provider_sub",
+        emailVerified = true,
+        customAttributesJson = """{"jySingleAdmin":true,"role":"admin"}""",
+        fixedUid = JyCatalogDefaults.SINGLE_ADMIN_UID,
+      )
+    assertFalse("Google Sign-In provider must NOT satisfy custom-token admin gate", profileRepo.isUidAdmin(googleOwnerUid))
+    assertFalse("Google Sign-In provider must fail syncDirectFirebaseSession", AdminAuthClient.syncDirectFirebaseSession(auth))
+
+    var googleAdminDenied = false
+    try {
+      withTimeout(TIMEOUT_MS) {
+        firestore
+          .collection("settings")
+          .document("institution")
+          .set(
+            mapOf(
+              "institutionName" to "Google Provider Attempt",
+              "opayAccountName" to "Fake",
+              "opayAccountNumber" to "0000000000",
+              "activeSession" to "2026",
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+    } catch (e: Exception) {
+      googleAdminDenied = e.unwrapFirestoreException()?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+    }
+    assertTrue("Firestore rules must reject google.com provider for admin writes", googleAdminDenied)
   }
 
   // TEST 3: Student Google/email login works for students and CANNOT access Admin features
@@ -144,20 +389,25 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     assertTrue("Student admin write must fail with permission denied", adminWriteAttempt.isFailure)
   }
 
-  // TEST 4: Non-owner Google accounts (even with spoofed claims), unverified owner email, and non-Google providers fail
+  // TEST 4: Non-owner UID, wrong email, unverified owner email, and password provider are all rejected
   @Test
-  fun test4_nonOwnerGoogleOrUnverifiedOrWrongProvider_rejectedFromAdminAccess() = runBlocking {
+  fun test4_nonOwnerUidOrUnverifiedOrWrongEmail_rejectedFromAdminAccess() = runBlocking {
     val profileRepo = ProfileAndSettingsRepository(firestore)
+    AdminAuthClient.allowDebugDirectSessionForTests = true
 
-    // 4a. Other Google user EVEN WITH admin custom claims is rejected by identity & firestore.rules
     val intruderUid =
-      signInGoogleUserInEmulator(
-        email = "intruder_${UUID.randomUUID().toString().take(6)}@gmail.com",
-        subject = "intruder_spoof_sub",
+      signInCustomTokenInEmulator(
+        uid = "intruder_uid_${UUID.randomUUID().toString().take(6)}",
+        claims =
+          mapOf(
+            JyCatalogDefaults.ADMIN_CLAIM_KEY to true,
+            "role" to JyCatalogDefaults.REQUIRED_ADMIN_ROLE,
+          ),
+        email = "intruder@gmail.com",
         emailVerified = true,
-        customAttributesJson = """{"jySingleAdmin":true,"role":"admin"}""",
       )
-    assertFalse("Non-owner Google account with claims must fail isUidAdmin", profileRepo.isUidAdmin(intruderUid))
+    assertFalse("Non-owner UID with spoofed claims must fail isUidAdmin", profileRepo.isUidAdmin(intruderUid))
+    assertFalse("Non-owner UID must fail syncDirectFirebaseSession", AdminAuthClient.syncDirectFirebaseSession(auth))
 
     var intruderDenied = false
     try {
@@ -179,53 +429,27 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     } catch (e: Exception) {
       intruderDenied = e.unwrapFirestoreException()?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
     }
-    assertTrue("Firestore must reject other email even with admin claims", intruderDenied)
+    assertTrue("Firestore must reject non-owner UID even with admin claims", intruderDenied)
 
-    val intruderClientCheck = AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
-    assertTrue(intruderClientCheck is AdminAuthResult.Failed)
-    assertTrue("Intruder must be signed out", auth.currentUser == null)
-
-    // 4b. Unverified owner Google email with claims must fail (isolated emulator account)
     clearAuthEmulatorAccounts()
     val unverifiedOwnerUid =
-      signInGoogleUserInEmulator(
+      signInSingleOwnerAdmin(
         email = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
-        subject = "owner_unverified_sub",
         emailVerified = false,
-        customAttributesJson = """{"jySingleAdmin":true,"role":"admin"}""",
       )
     assertFalse("Unverified owner email must fail isUidAdmin", profileRepo.isUidAdmin(unverifiedOwnerUid))
-    val unverifiedCheck = AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
-    assertTrue(unverifiedCheck is AdminAuthResult.Failed)
+    assertTrue("Unverified owner email must fail verifyCurrentAdminAccess", AdminAuthClient.verifyCurrentAdminAccess(auth).isFailure)
 
-    // 4c. Password provider with owner email + claims must fail Option A google.com check (isolated emulator account)
     clearAuthEmulatorAccounts()
-    val passwordOwnerEmail = JyCatalogDefaults.OWNER_ADMIN_EMAIL
-    val passwordOwnerPass = "PassProviderProbe#2026"
-    val passwordUid =
-      provisionEmailUserInEmulator(
-        email = passwordOwnerEmail,
-        password = passwordOwnerPass,
-        customAttributesJson = """{"jySingleAdmin":true,"role":"admin"}""",
-      )
-    @Suppress("DEPRECATION")
-    auth.signInWithEmailAndPassword(passwordOwnerEmail, passwordOwnerPass).await()
-    assertFalse("Non-Google sign-in provider must fail Option A isUidAdmin", profileRepo.isUidAdmin(passwordUid))
-    val wrongProviderRes = AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
-    assertTrue(wrongProviderRes is AdminAuthResult.Failed)
-
-    // 4d. Matching owner Google email + verified + claims + google.com provider with WRONG UID must fail
-    clearAuthEmulatorAccounts()
-    val wrongUidForOwnerEmail =
-      signInGoogleUserInEmulator(
-        email = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
-        subject = "owner_wrong_uid_sub",
+    val wrongEmailOwnerUid =
+      signInSingleOwnerAdmin(
+        email = "wrongowner@gmail.com",
         emailVerified = true,
-        customAttributesJson = """{"jySingleAdmin":true,"role":"admin"}""",
-        fixedUid = "wrong_uid_not_pinned_owner",
       )
-    assertFalse("Wrong UID must fail isUidAdmin even with owner email & claims", profileRepo.isUidAdmin(wrongUidForOwnerEmail))
-    var wrongUidFirestoreDenied = false
+    assertFalse("Wrong email on pinned UID must fail isUidAdmin", profileRepo.isUidAdmin(wrongEmailOwnerUid))
+    assertTrue("Wrong email on pinned UID must fail verifyCurrentAdminAccess", AdminAuthClient.verifyCurrentAdminAccess(auth).isFailure)
+
+    var wrongEmailDenied = false
     try {
       withTimeout(TIMEOUT_MS) {
         firestore
@@ -233,7 +457,7 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
           .document("institution")
           .set(
             mapOf(
-              "institutionName" to "Wrong UID Attempt",
+              "institutionName" to "Wrong Email Attempt",
               "opayAccountName" to "Fake",
               "opayAccountNumber" to "0000000000",
               "activeSession" to "2026",
@@ -243,12 +467,9 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
           .await()
       }
     } catch (e: Exception) {
-      wrongUidFirestoreDenied = e.unwrapFirestoreException()?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+      wrongEmailDenied = e.unwrapFirestoreException()?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
     }
-    assertTrue("Firestore must reject owner email with wrong UID", wrongUidFirestoreDenied)
-    val wrongUidClientRes = AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
-    assertTrue("Wrong UID must fail verifyOwnerGoogleSignIn", wrongUidClientRes is AdminAuthResult.Failed)
-    assertTrue("Wrong UID must be signed out immediately", auth.currentUser == null)
+    assertTrue("Firestore must reject mismatched email on owner UID", wrongEmailDenied)
   }
 
   // TEST 5: Direct/manual route navigation guard & activity logs restriction
@@ -373,22 +594,11 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
   // TEST 8: Attempt to create second admin account fails (repository & Firestore rules)
   @Test
   fun test8_creatingSecondAdminAccount_isBlockedEverywhere() = runBlocking {
-    val ownerUid = signInSingleOwnerAdmin()
-    val loginRes = AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
-    assertTrue(loginRes is AdminAuthResult.Success)
+    signInSingleOwnerAdmin()
+    AdminAuthClient.allowDebugDirectSessionForTests = true
+    assertTrue(AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth))
 
     val profileRepo = ProfileAndSettingsRepository(firestore)
-    withTimeout(TIMEOUT_MS) {
-      profileRepo.ensureAdminDirectoryEntry(
-        uid = ownerUid,
-        fullName = "Joshua Dangana",
-        email = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
-      )
-    }
-    val ownDirectoryDoc =
-      withTimeout(TIMEOUT_MS) { firestore.collection("directory").document(ownerUid).get().await() }
-    assertTrue("Owner admin directory entry should exist", ownDirectoryDoc.exists())
-
     val targetUid = "second_admin_${UUID.randomUUID().toString().take(8)}"
 
     val repoPromote =
@@ -462,31 +672,109 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     assertTrue("Firestore must forbid creating /users/{otherUid} with role=admin", promoteUserDenied)
   }
 
-  // TEST 9: Admin logout destroys client & Firebase sessions and refreshSession checks active user
+  // TEST 9: Admin session verifies against backend /admin/verify, refreshes via /admin/refresh, recovers, and revokes on /admin/logout
   @Test
-  fun test9_adminSessionLifecycle_refreshAndLogoutDestroySessionAndPreventReuse() = runBlocking {
-    val ownerUid = signInSingleOwnerAdmin()
-    val res = AdminAuthClient.verifyOwnerGoogleSignIn(firebaseAuth = auth)
-    assertTrue(res is AdminAuthResult.Success)
+  fun test9_adminSessionLifecycle_verifyRefreshRecoverLogoutAndFailClosed() = runBlocking {
+    val recordedCalls = mutableListOf<Pair<String, String?>>()
+    var failRefresh = false
+    var simulateNetworkError = false
+    val nowMs = System.currentTimeMillis()
+
+    val mockClient =
+      OkHttpClient.Builder()
+        .addInterceptor { chain ->
+          val req = chain.request()
+          recordedCalls.add(req.url.encodedPath to req.header("Authorization"))
+          if (simulateNetworkError) {
+            throw IOException("Simulated network outage")
+          }
+          val (code, bodyJson) =
+            when (req.url.encodedPath) {
+              "/admin/verify" ->
+                200 to
+                  """{"authenticated":true,"sessionToken":"mock_server_sess_123","csrfToken":"csrf_1","expiresAtMs":${nowMs + 3600_000},"inactivityTimeoutMs":1800000,"sessionVersion":1}"""
+              "/admin/refresh" ->
+                if (failRefresh) {
+                  401 to """{"error":"Session revoked"}"""
+                } else {
+                  200 to
+                    """{"authenticated":true,"expiresAtMs":${nowMs + 7200_000},"inactivityTimeoutMs":1800000}"""
+                }
+              "/admin/recover" ->
+                200 to """{"recovered":true,"message":"Administrator password updated successfully."}"""
+              "/admin/setup" ->
+                201 to """{"configured":true,"recoveryKey":"RECOV-KEY-TEST-1"}"""
+              "/admin/logout" -> 200 to """{"ok":true}"""
+              else -> 404 to """{"error":"Not found"}"""
+            }
+          Response.Builder()
+            .request(req)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("Mock")
+            .body(bodyJson.toResponseBody("application/json".toMediaType()))
+            .build()
+        }
+        .build()
+
+    signInSingleOwnerAdmin()
+    AdminAuthClient.endpointOverride = "https://admin-auth.test.invalid"
+    AdminAuthClient.httpClientOverride = mockClient
+
+    assertTrue(
+      "Expected cold-start syncDirectFirebaseSession against /admin/verify to succeed",
+      AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth),
+    )
+    assertEquals("mock_server_sess_123", AdminAuthClient.sessionState.value.sessionToken)
     assertTrue(AdminAuthClient.hasActiveSession())
 
     assertTrue(
-      "Active verified owner session must remain valid across navigation",
+      "refreshSession must call POST /admin/refresh and succeed",
       AdminAuthClient.refreshSession(firebaseAuth = auth),
     )
+    assertTrue(recordedCalls.any { it.first == "/admin/verify" && it.second?.startsWith("Bearer ") == true })
+    assertTrue(recordedCalls.any { it.first == "/admin/refresh" && it.second == "Bearer mock_server_sess_123" })
 
+    val recoverRes =
+      AdminAuthClient.recoverAdminPassword(
+        newPassword = "NewStrongOwnerPass!2026",
+        ownerFirebaseIdToken = "owner_google_id_token",
+      )
+    assertTrue("Password recovery should succeed", recoverRes.isSuccess)
+    assertFalse("Recovery must invalidate local active session", AdminAuthClient.hasActiveSession())
+
+    // Re-verify, then test setup & logout
+    assertTrue(AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth))
     withTimeout(TIMEOUT_MS) { AdminAuthClient.logout(firebaseAuth = auth) }
+    assertTrue(recordedCalls.any { it.first == "/admin/logout" && it.second == "Bearer mock_server_sess_123" })
     assertFalse("Client session must be cleared after logout", AdminAuthClient.hasActiveSession())
-    assertTrue("FirebaseAuth currentUser must be null after logout", auth.currentUser == null)
+    assertNull("FirebaseAuth currentUser must be null after logout", auth.currentUser)
+
+    // Backend 401 on /admin/refresh must clear local session immediately
+    signInSingleOwnerAdmin()
+    assertTrue(AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth))
+    failRefresh = true
     assertFalse(
-      "refreshSession after logout must return false",
+      "401 from /admin/refresh must invalidate local session",
       AdminAuthClient.refreshSession(firebaseAuth = auth),
     )
+    assertFalse(AdminAuthClient.hasActiveSession())
 
-    // Cold-start session sync helper still works when user re-authenticates
-    signInSingleOwnerAdmin()
-    AdminAuthClient.syncDirectFirebaseSession(ownerUid)
-    assertTrue(AdminAuthClient.hasActiveSession())
+    // Unreachable backend must fail closed
+    failRefresh = false
+    simulateNetworkError = true
+    assertFalse(
+      "Unreachable backend must fail syncDirectFirebaseSession",
+      AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth),
+    )
+    val outageLogin =
+      AdminAuthClient.loginWithUsernameAndPassword(
+        username = JyCatalogDefaults.ADMIN_USERNAME,
+        password = "StrongOwnerPass!2026",
+        firebaseAuth = auth,
+      )
+    assertTrue("Unreachable backend login must return ServiceUnavailable", outageLogin is AdminAuthResult.ServiceUnavailable)
+    assertFalse(AdminAuthClient.hasActiveSession())
   }
 
   // TEST 10: Write-only /admin_auth_audit & device info sanitization
@@ -541,6 +829,138 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     assertTrue("Client write on /admin_auth_audit must be denied even for owner admin", adminWriteDenied)
     assertTrue("Client update on /admin_auth_audit must be denied even for owner admin", adminUpdateDenied)
     assertTrue("Client delete on /admin_auth_audit must be denied even for owner admin", adminDeleteDenied)
+  }
+
+  // TEST 11: PaymentGatewayClient attaches Bearer ID token, forwards paymentId, and fails closed
+  @Test
+  fun test11_paymentGatewayClient_attachesBearerTokenForwardsPaymentIdAndFailsClosed() = runBlocking {
+    val unconfigured =
+      PaymentGatewayClient.verifyTransactionWithBackend(
+        reference = "JYC-PAY-1234",
+        amountNaira = 50_000L,
+        studentIdNumber = "JYC-2026-0001",
+        endpointOverride = "",
+      )
+    assertTrue("Unconfigured endpoint should mark PendingManualReview", unconfigured is GatewayVerificationResult.PendingManualReview)
+
+    val insecureHttpRejected =
+      PaymentGatewayClient.verifyTransactionWithBackend(
+        reference = "JYC-PAY-1234",
+        amountNaira = 50_000L,
+        studentIdNumber = "JYC-2026-0001",
+        endpointOverride = "http://payments.example.com/payments/verify",
+        idTokenProvider = { "valid-token" },
+      )
+    assertTrue("Non-loopback HTTP payment endpoint must stay PendingManualReview", insecureHttpRejected is GatewayVerificationResult.PendingManualReview)
+
+    val invalidInput =
+      PaymentGatewayClient.verifyTransactionWithBackend(
+        reference = "ab",
+        amountNaira = 0L,
+        studentIdNumber = "",
+        endpointOverride = "https://payments.example.com/payments/verify",
+        idTokenProvider = { "valid-token" },
+      )
+    assertTrue("Invalid payment inputs must fail closed", invalidInput is GatewayVerificationResult.Failed)
+
+    val unauthenticated =
+      PaymentGatewayClient.verifyTransactionWithBackend(
+        reference = "JYC-PAY-1234",
+        amountNaira = 50_000L,
+        studentIdNumber = "JYC-2026-0001",
+        endpointOverride = "https://payments.example.com/payments/verify",
+        idTokenProvider = { null },
+      )
+    assertTrue("Missing Firebase ID token must fail closed", unauthenticated is GatewayVerificationResult.Failed)
+
+    var capturedAuthHeader: String? = null
+    var capturedBodyJson: JSONObject? = null
+    val mockHttpClient =
+      OkHttpClient.Builder()
+        .addInterceptor { chain ->
+          val req = chain.request()
+          capturedAuthHeader = req.header("Authorization")
+          val sink = Buffer()
+          req.body?.writeTo(sink)
+          capturedBodyJson = JSONObject(sink.readUtf8())
+          Response.Builder()
+            .request(req)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(
+              """{"verified":true,"pendingManualReview":false,"message":"Verified via Paystack"}"""
+                .toResponseBody("application/json".toMediaType())
+            )
+            .build()
+        }
+        .build()
+
+    val verified =
+      PaymentGatewayClient.verifyTransactionWithBackend(
+        reference = "JYC-PAY-9988",
+        amountNaira = 75_000L,
+        studentIdNumber = "JYC-2026-0042",
+        paymentId = "pay_doc_9988",
+        endpointOverride = "https://payments.example.com/payments/verify",
+        httpClient = mockHttpClient,
+        idTokenProvider = { "mock-firebase-id-token-xyz" },
+      )
+    assertEquals("Bearer mock-firebase-id-token-xyz", capturedAuthHeader)
+    assertEquals("pay_doc_9988", capturedBodyJson?.optString("paymentId"))
+    assertEquals("JYC-PAY-9988", capturedBodyJson?.optString("reference"))
+    assertTrue("Expected Verified result, got $verified", verified is GatewayVerificationResult.Verified)
+  }
+
+  // TEST 12: ViewModel clamps activeRole to student when claims & instructor status are absent
+  @Test
+  fun test12_viewModelActiveRole_remainsStudentWithoutVerifiedClaims() = runBlocking {
+    val studentUid = signInTestUser("vm_clamp_${UUID.randomUUID()}@test.com")
+    val profileRepo = ProfileAndSettingsRepository(firestore)
+    val academicRepo = CourseAndAcademicRepository(firestore)
+    val financeRepo = FinanceRepository(firestore)
+
+    val vm =
+      JyMainViewModel(
+        profileRepo = profileRepo,
+        academicRepo = academicRepo,
+        financeRepo = financeRepo,
+        currentUserId = studentUid,
+        currentUserEmail = "student@test.com",
+        currentUserDisplayName = "Student Clamp",
+        currentUserEmailVerified = true,
+      )
+    withTimeout(TIMEOUT_MS) { vm.roleVerificationComplete.first { it } }
+    assertFalse(vm.isAdminVerified.value)
+    assertFalse(vm.isInstructorVerified.value)
+    assertEquals("student", vm.activeRole.value)
+
+    vm.setWorkspaceRole("admin")
+    assertEquals("student", vm.activeRole.value)
+  }
+
+  // TEST 13: Cold-start unverified owner session sets adminVerificationError and blocks admin/student portal entry
+  @Test
+  fun test13_coldStartOwnerWithoutBackendSession_setsAdminVerificationError() = runBlocking {
+    val ownerUid = signInSingleOwnerAdmin()
+    val profileRepo = ProfileAndSettingsRepository(firestore)
+    val academicRepo = CourseAndAcademicRepository(firestore)
+    val financeRepo = FinanceRepository(firestore)
+
+    val vm =
+      JyMainViewModel(
+        profileRepo = profileRepo,
+        academicRepo = academicRepo,
+        financeRepo = financeRepo,
+        currentUserId = ownerUid,
+        currentUserEmail = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
+        currentUserDisplayName = "Dr. Joshua Dangana",
+        currentUserEmailVerified = true,
+      )
+    withTimeout(TIMEOUT_MS) { vm.roleVerificationComplete.first { it } }
+    assertFalse("Owner without active backend session must remain unverified", vm.isAdminVerified.value)
+    assertFalse("Owner must never fall back to instructor", vm.isInstructorVerified.value)
+    assertNotNull("Owner cold-start failure must explain re-verification requirement", vm.adminVerificationError.value)
   }
 
   private companion object {

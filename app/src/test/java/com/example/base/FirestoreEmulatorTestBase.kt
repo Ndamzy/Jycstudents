@@ -16,6 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
@@ -77,6 +81,71 @@ abstract class FirestoreEmulatorTestBase {
   @After
   open fun tearDownFirebase() {
     auth.signOut()
+    com.example.data.remote.AdminAuthClient.allowDebugDirectSessionForTests = false
+    com.example.data.remote.AdminAuthClient.httpClientOverride = null
+    com.example.data.remote.AdminAuthClient.endpointOverride = null
+  }
+
+  private fun toFirestoreValue(value: Any?): JSONObject =
+    when (value) {
+      null -> JSONObject().put("nullValue", JSONObject.NULL)
+      is Boolean -> JSONObject().put("booleanValue", value)
+      is Int -> JSONObject().put("integerValue", value.toString())
+      is Long -> JSONObject().put("integerValue", value.toString())
+      is Double -> JSONObject().put("doubleValue", value)
+      is String ->
+        if (value == "__SERVER_TIMESTAMP__") {
+          val iso = java.time.Instant.now().toString()
+          JSONObject().put("timestampValue", iso)
+        } else {
+          JSONObject().put("stringValue", value)
+        }
+      is List<*> -> {
+        val arr = org.json.JSONArray()
+        value.forEach { arr.put(toFirestoreValue(it)) }
+        JSONObject().put("arrayValue", JSONObject().put("values", arr))
+      }
+      is Map<*, *> -> {
+        val fieldsObj = JSONObject()
+        value.forEach { (k, v) -> if (k is String) fieldsObj.put(k, toFirestoreValue(v)) }
+        JSONObject().put("mapValue", JSONObject().put("fields", fieldsObj))
+      }
+      else -> JSONObject().put("stringValue", value.toString())
+    }
+
+  protected suspend fun upsertFirestoreDocumentWithEmulatorOwner(
+    documentPath: String,
+    fields: Map<String, Any?>,
+    updateMaskFields: List<String>? = null,
+  ) = withContext(Dispatchers.IO) {
+    val cleanPath = documentPath.trimStart('/')
+    val maskQuery =
+      if (!updateMaskFields.isNullOrEmpty()) {
+        updateMaskFields.joinToString("&", prefix = "?") {
+          "updateMask.fieldPaths=${java.net.URLEncoder.encode(it, "UTF-8")}"
+        }
+      } else {
+        ""
+      }
+    val url =
+      "http://$EMULATOR_HOST:$FIRESTORE_PORT/v1/projects/$PROJECT_ID/databases/$databaseId/documents/$cleanPath$maskQuery"
+    val fieldsObj = JSONObject()
+    fields.forEach { (k, v) -> fieldsObj.put(k, toFirestoreValue(v)) }
+    val bodyJson = JSONObject().put("fields", fieldsObj).toString()
+    val request =
+      Request.Builder()
+        .url(url)
+        .patch(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .header("Authorization", "Bearer owner")
+        .build()
+    val response = ownerHttpClient.newCall(request).execute()
+    response.use { resp ->
+      val code = resp.code
+      val errText = if (code !in 200..299) resp.body?.string().orEmpty() else ""
+      check(code in 200..299) {
+        "Emulator owner upsert failed for $cleanPath: HTTP $code $errText"
+      }
+    }
   }
 
   protected suspend fun clearAuthEmulatorAccounts() =
@@ -263,13 +332,53 @@ abstract class FirestoreEmulatorTestBase {
       }
     }
 
-  protected suspend fun signInSingleOwnerAdmin(): String =
-    signInGoogleUserInEmulator(
-      email = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
-      subject = "joshua_owner_google_sub",
-      emailVerified = true,
-      customAttributesJson = """{"jySingleAdmin":true,"role":"admin"}""",
-      fixedUid = JyCatalogDefaults.SINGLE_ADMIN_UID,
+  protected suspend fun signInCustomTokenInEmulator(
+    uid: String,
+    claims: Map<String, Any> = emptyMap(),
+    email: String? = null,
+    emailVerified: Boolean = true,
+    displayName: String = "Joshua Dangana",
+  ): String =
+    withContext(Dispatchers.IO) {
+      withTimeout(AUTH_TIMEOUT_MS) {
+        if (!email.isNullOrBlank()) {
+          createEmulatorAccountWithFixedUid(
+            uid = uid,
+            email = email,
+            emailVerified = emailVerified,
+            displayName = displayName,
+          )
+          updateEmulatorAccountAttributes(
+            uid = uid,
+            emailVerified = emailVerified,
+            customAttributesJson = JSONObject(claims).toString(),
+          )
+        }
+        val customToken = createEmulatorCustomToken(uid = uid, claims = claims)
+        val result = auth.signInWithCustomToken(customToken).await()
+        val user = checkNotNull(result.user) { "Custom token Auth emulator sign-in failed" }
+        check(user.uid == uid) { "Expected UID '$uid' in Auth Emulator, got '${user.uid}'" }
+        user.getIdToken(true).await()
+        user.uid
+      }
+    }
+
+  protected suspend fun signInSingleOwnerAdmin(
+    claims: Map<String, Any> =
+      mapOf(
+        JyCatalogDefaults.ADMIN_CLAIM_KEY to true,
+        "role" to JyCatalogDefaults.REQUIRED_ADMIN_ROLE,
+      ),
+    fixedUid: String = JyCatalogDefaults.SINGLE_ADMIN_UID,
+    email: String? = JyCatalogDefaults.OWNER_ADMIN_EMAIL,
+    emailVerified: Boolean = true,
+  ): String =
+    signInCustomTokenInEmulator(
+      uid = fixedUid,
+      claims = claims,
+      email = email,
+      emailVerified = emailVerified,
+      displayName = "Dr. Joshua Dangana",
     )
 
   protected suspend fun provisionEmailUserInEmulator(
@@ -314,5 +423,6 @@ abstract class FirestoreEmulatorTestBase {
     const val PROJECT_ID = "demo-no-project"
     const val DEFAULT_PASSWORD = "password123"
     const val AUTH_TIMEOUT_MS = 5000L
+    val ownerHttpClient = OkHttpClient()
   }
 }

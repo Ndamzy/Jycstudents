@@ -21,7 +21,7 @@ const SINGLE_ADMIN_CLAIMS = {
   email_verified: true,
   jySingleAdmin: true,
   role: "admin",
-  firebase: { sign_in_provider: "google.com" },
+  firebase: { sign_in_provider: "custom" },
 };
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
@@ -133,20 +133,51 @@ test("Privilege escalation blocked: student cannot self-assign admin role, appro
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), isVerified: true }));
 });
 
-test("Option A Owner Google Auth spoofing checks: rejects missing claims, unverified email, non-Google provider, and other Google accounts", async () => {
-  const ownerNoClaimsDb = testEnv.authenticatedContext("google_uid_no_claims", {
+test("Owner Custom Token & {jySingleAdmin:true, role:'admin'} checks: rejects missing claims, old superadmin-only claims, non-custom providers, unverified email, and wrong UID/email", async () => {
+  const ownerNoClaimsDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
     email: OWNER_ADMIN_EMAIL,
     email_verified: true,
-    firebase: { sign_in_provider: "google.com" },
+    firebase: { sign_in_provider: "custom" },
   }).firestore();
-  const ownerUnverifiedDb = testEnv.authenticatedContext("google_uid_unverified", {
+  const oldSuperadminOnlyDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
     email: OWNER_ADMIN_EMAIL,
-    email_verified: false,
+    email_verified: true,
+    admin: true,
+    role: "superadmin",
+    firebase: { sign_in_provider: "custom" },
+  }).firestore();
+  const wrongRoleDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
+    email: OWNER_ADMIN_EMAIL,
+    email_verified: true,
+    jySingleAdmin: true,
+    role: "superadmin",
+    firebase: { sign_in_provider: "custom" },
+  }).firestore();
+  const googleProviderInsteadOfCustomDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
+    email: OWNER_ADMIN_EMAIL,
+    email_verified: true,
     jySingleAdmin: true,
     role: "admin",
     firebase: { sign_in_provider: "google.com" },
   }).firestore();
-  const ownerPasswordProviderDb = testEnv.authenticatedContext("owner_password_uid", {
+  const studentDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+    firebase: { sign_in_provider: "google.com" },
+  }).firestore();
+  const instrDb = testEnv.authenticatedContext(INSTRUCTOR_UID, {
+    email: "musa@jy-computers.com",
+    email_verified: true,
+    firebase: { sign_in_provider: "google.com" },
+  }).firestore();
+  const ownerUnverifiedDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
+    email: OWNER_ADMIN_EMAIL,
+    email_verified: false,
+    jySingleAdmin: true,
+    role: "admin",
+    firebase: { sign_in_provider: "custom" },
+  }).firestore();
+  const ownerPasswordProviderDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
     email: OWNER_ADMIN_EMAIL,
     email_verified: true,
     jySingleAdmin: true,
@@ -158,21 +189,21 @@ test("Option A Owner Google Auth spoofing checks: rejects missing claims, unveri
     email_verified: true,
     jySingleAdmin: true,
     role: "admin",
-    firebase: { sign_in_provider: "google.com" },
-  }).firestore();
-  const legacyAdminEmailDb = testEnv.authenticatedContext("legacy_admin_uid", {
-    email: "admin@jy-computers.com",
-    email_verified: true,
-    jySingleAdmin: true,
-    role: "admin",
-    firebase: { sign_in_provider: "password" },
+    firebase: { sign_in_provider: "custom" },
   }).firestore();
   const wrongUidWithOwnerClaimsDb = testEnv.authenticatedContext("wrong_uid_owner_spoof", {
     email: OWNER_ADMIN_EMAIL,
     email_verified: true,
     jySingleAdmin: true,
     role: "admin",
-    firebase: { sign_in_provider: "google.com" },
+    firebase: { sign_in_provider: "custom" },
+  }).firestore();
+  const wrongEmailWithOwnerUidDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
+    email: "attacker@gmail.com",
+    email_verified: true,
+    jySingleAdmin: true,
+    role: "admin",
+    firebase: { sign_in_provider: "custom" },
   }).firestore();
 
   const progData = {
@@ -189,19 +220,54 @@ test("Option A Owner Google Auth spoofing checks: rejects missing claims, unveri
 
   for (const deniedDb of [
     ownerNoClaimsDb,
+    oldSuperadminOnlyDb,
+    wrongRoleDb,
+    googleProviderInsteadOfCustomDb,
+    studentDb,
+    instrDb,
     ownerUnverifiedDb,
     ownerPasswordProviderDb,
     spoofOtherEmailClaimsDb,
-    legacyAdminEmailDb,
     wrongUidWithOwnerClaimsDb,
+    wrongEmailWithOwnerUidDb,
   ]) {
     await assertFails(deniedDb.collection("programmes").doc("prog_spoof").set(progData));
     await assertFails(deniedDb.collection("activity_logs").get());
+    await assertFails(deniedDb.collection("admins").doc(OWNER_ADMIN_UID).get());
+    await assertFails(deniedDb.collection("settings").doc("institution").set({
+      institutionName: "JY-Computers",
+      opayAccountName: "Jy-computers",
+      opayAccountNumber: "6118366524",
+      activeSession: "2026/2027",
+      updatedAt: serverTimestamp(),
+    }));
   }
 });
 
-test("Single Owner Google Admin (joshua.dangana@gmail.com + claims) can manage programmes and append activity_logs", async () => {
+test("Single Owner Custom-Token Admin (uid=msUb7EcbUye0HyBqCNMe7FCIKvA3 + {jySingleAdmin:true, role:'admin'}) can manage programmes and append activity_logs", async () => {
   const adminDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, SINGLE_ADMIN_CLAIMS).firestore();
+  const adminCustomNoEmailDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, {
+    jySingleAdmin: true,
+    role: "admin",
+    firebase: { sign_in_provider: "custom" },
+  }).firestore();
+
+  await assertSucceeds(
+    adminCustomNoEmailDb.collection("programmes").doc("custom_token_check").set({
+      title: "Custom Token Check",
+      description: "Verified custom token without email claim",
+      duration: "1 Month",
+      feeNaira: 15000,
+      category: "Foundation",
+      level: "Beginner",
+      instructorUid: "",
+      instructorName: "Staff Instructor",
+      scheduleText: "Mon - Wed",
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
 
   await assertSucceeds(
     adminDb.collection("programmes").doc("basic_computer").set({
@@ -735,12 +801,13 @@ test("Tightened Instructor Permissions: assigned-course isolation across enrollm
     updatedAt: serverTimestamp(),
   }));
 
-  // Assigned instructor CAN create result/attendance notifications, CANNOT forge payment/certificate/registration notifications
+  // Assigned instructor CAN create result/attendance notifications scoped to assigned programmeId
   await assertSucceeds(instr1Db.collection("notifications").doc("notif_res_1").set({
     userId: ALICE_UID,
     title: "Result Published",
     message: "Coding A: 80/100",
     type: "result",
+    programmeId: "prog_a",
     isRead: false,
     createdAt: serverTimestamp(),
   }));
@@ -894,5 +961,175 @@ test("Pending payment_references lock: atomic pending submission blocks cross-us
   await assertSucceeds(bobBatch2.commit());
   await assertSucceeds(adminDb.collection("payment_references").doc(refKey2).delete());
 });
+
+test("Assigned instructor learning_materials & notification scoping: blocks unassigned instructor", async () => {
+  const adminDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, SINGLE_ADMIN_CLAIMS).firestore();
+  const instr1Db = testEnv.authenticatedContext(INSTRUCTOR_UID).firestore();
+  const instr2Db = testEnv.authenticatedContext(OTHER_INSTRUCTOR_UID).firestore();
+
+  await assertSucceeds(adminDb.collection("instructors").doc(INSTRUCTOR_UID).set({
+    uid: INSTRUCTOR_UID,
+    fullName: "Engr. Musa",
+    email: "musa@jy-computers.com",
+    specialization: "Software",
+    assignedCourseIds: ["prog_a"],
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(adminDb.collection("instructors").doc(OTHER_INSTRUCTOR_UID).set({
+    uid: OTHER_INSTRUCTOR_UID,
+    fullName: "Mrs. Grace",
+    email: "grace@jy-computers.com",
+    specialization: "Hardware",
+    assignedCourseIds: ["prog_b"],
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(adminDb.collection("programmes").doc("prog_a").set({
+    title: "Coding A",
+    description: "Course A",
+    duration: "3 Months",
+    feeNaira: 100000,
+    category: "Software",
+    level: "Beginner",
+    instructorUid: INSTRUCTOR_UID,
+    instructorName: "Engr. Musa",
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Assigned instructor CAN publish learning material for prog_a
+  await assertSucceeds(instr1Db.collection("learning_materials").doc("mat_a1").set({
+    programmeId: "prog_a",
+    programmeTitle: "Coding A",
+    title: "Week 1 Slides",
+    description: "Intro material",
+    resourceUrl: "https://jy-computers.com/slides",
+    authorName: "Engr. Musa",
+    authorUid: INSTRUCTOR_UID,
+    createdAt: serverTimestamp(),
+  }));
+
+  // Unassigned instructor (instr2) CANNOT publish or edit learning material for prog_a
+  await assertFails(instr2Db.collection("learning_materials").doc("mat_a_spoof").set({
+    programmeId: "prog_a",
+    programmeTitle: "Coding A",
+    title: "Tampered",
+    description: "Spoof",
+    resourceUrl: "",
+    authorName: "Mrs. Grace",
+    authorUid: OTHER_INSTRUCTOR_UID,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(instr2Db.collection("learning_materials").doc("mat_a1").update({
+    title: "Overwritten",
+  }));
+
+  // Unassigned instructor (instr2) CANNOT create result/attendance notification for prog_a or omit programmeId
+  await assertFails(instr2Db.collection("notifications").doc("notif_unassigned").set({
+    userId: ALICE_UID,
+    title: "Result Published",
+    message: "Forged",
+    type: "result",
+    programmeId: "prog_a",
+    isRead: false,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(instr1Db.collection("notifications").doc("notif_missing_prog").set({
+    userId: ALICE_UID,
+    title: "Result Published",
+    message: "Missing programmeId",
+    type: "result",
+    isRead: false,
+    createdAt: serverTimestamp(),
+  }));
+});
+
+test("Chat Room & Messages Update Immutability: blocks metadata hijacking, member tampering, Administration spoofing, un-reporting, and foreign readBy", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(aliceDb.collection("chat_rooms").doc("dm_alice_bob").set({
+    roomType: "direct",
+    title: "Alice & Bob",
+    programmeId: "",
+    memberUids: [ALICE_UID, BOB_UID],
+    isGroupPublic: false,
+    typingUids: [],
+    lastMessage: "",
+    lastSenderName: "",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").set({
+      roomId: "dm_alice_bob",
+      senderUid: ALICE_UID,
+      senderName: "Alice Johnson",
+      text: "Hello Bob!",
+      imageBase64: "",
+      attachmentName: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      isGroupPublic: false,
+      readBy: [ALICE_UID],
+      reported: false,
+      deleted: false,
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // Legitimate lastMessage/typing update works
+  await assertSucceeds(bobDb.collection("chat_rooms").doc("dm_alice_bob").update({
+    lastMessage: "Hi Alice!",
+    lastSenderName: "Bob Smith",
+    typingUids: [],
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Tampering with roomType, title, memberUids, isGroupPublic, or spoofing lastSenderName='Administration' fails
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").update({
+    title: "Hijacked Room",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").update({
+    memberUids: [ALICE_UID, BOB_UID, "charlie_uid"],
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").update({
+    isGroupPublic: true,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").update({
+    lastSenderName: "Administration",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Legitimate readBy append of own UID & monotonic report true works
+  await assertSucceeds(bobDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").update({
+    readBy: [ALICE_UID, BOB_UID],
+  }));
+  await assertSucceeds(bobDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").update({
+    reported: true,
+  }));
+
+  // Un-reporting, removing existing readBy entries, or injecting someone else's UID into readBy fails
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").update({
+    reported: false,
+  }));
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").update({
+    readBy: [BOB_UID],
+  }));
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").update({
+    readBy: [ALICE_UID, BOB_UID, "charlie_uid"],
+  }));
+  await assertFails(bobDb.collection("chat_rooms").doc("dm_alice_bob").collection("messages").doc("msg_1").update({
+    text: "Edited message body",
+  }));
+});
+
 
 

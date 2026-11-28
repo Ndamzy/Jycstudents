@@ -7,6 +7,7 @@ import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.JyServiceItem
 import com.example.data.model.Payment
 import com.example.data.model.ServiceRequest
+import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.firebase.Firebase
@@ -28,7 +29,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class FinanceRepository(private val db: FirebaseFirestore) {
+class FinanceRepository(
+  private val db: FirebaseFirestore,
+) {
   constructor(
     context: Context
   ) : this(
@@ -41,7 +44,10 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
-      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+      ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+
+  private suspend fun requireAdminAccess(): Result<String> =
+    AdminAuthClient.verifyCurrentAdminAccess(auth)
 
   fun observeServices(): Flow<List<JyServiceItem>> = flow {
     requireUserId()
@@ -61,7 +67,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun saveService(service: JyServiceItem): Result<String> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef =
       if (service.id.isBlank()) db.collection("services").document()
       else db.collection("services").document(service.id)
@@ -113,7 +120,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun toggleServicePayment(serviceId: String, enabled: Boolean): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef = db.collection("services").document(serviceId)
     return try {
       docRef
@@ -134,7 +142,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun deleteService(serviceId: String): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef = db.collection("services").document(serviceId)
     return try {
       docRef.delete().await()
@@ -148,7 +157,11 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeServiceRequests(isAdmin: Boolean, uid: String): Flow<List<ServiceRequest>> = flow {
-    requireUserId()
+    if (isAdmin) {
+      requireAdminAccess().getOrThrow()
+    } else {
+      requireUserId()
+    }
     val query =
       if (isAdmin) db.collection("service_requests")
       else db.collection("service_requests").whereEqualTo("userId", uid)
@@ -247,7 +260,9 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     adminNotes: String = "",
     actorName: String = "Administrator",
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val actorUid = adminCheck.getOrThrow()
     val docRef = db.collection("service_requests").document(requestId)
     val logRef = db.collection("activity_logs").document()
     return try {
@@ -295,7 +310,11 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   }
 
   fun observePayments(isAdmin: Boolean, uid: String): Flow<List<Payment>> = flow {
-    requireUserId()
+    if (isAdmin) {
+      requireAdminAccess().getOrThrow()
+    } else {
+      requireUserId()
+    }
     val query =
       if (isAdmin) {
         db.collection("payments")
@@ -475,7 +494,9 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     remarks: String,
     actorName: String,
   ): Result<String> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val actorUid = adminCheck.getOrThrow()
     require(enrollment != null || serviceRequest != null) {
       "Select an enrollment or service request to record payment."
     }
@@ -643,7 +664,9 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     adminRemarks: String,
     actorName: String = "Administrator",
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val actorUid = adminCheck.getOrThrow()
     val payRef = db.collection("payments").document(payment.id)
     val notifRef = db.collection("notifications").document()
     val logRef = db.collection("activity_logs").document()

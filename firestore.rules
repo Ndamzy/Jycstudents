@@ -18,17 +18,18 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() &&
         request.auth.uid == 'msUb7EcbUye0HyBqCNMe7FCIKvA3' &&
-        ('email' in request.auth.token) &&
-        request.auth.token.email == 'joshua.dangana@gmail.com' &&
-        ('email_verified' in request.auth.token) &&
-        request.auth.token.email_verified == true &&
+        (!('email' in request.auth.token) ||
+         request.auth.token.email == '' ||
+         (request.auth.token.email == 'joshua.dangana@gmail.com' &&
+          ('email_verified' in request.auth.token) &&
+          request.auth.token.email_verified == true)) &&
         ('jySingleAdmin' in request.auth.token) &&
         request.auth.token.jySingleAdmin == true &&
         ('role' in request.auth.token) &&
         request.auth.token.role == 'admin' &&
         ('firebase' in request.auth.token) &&
         ('sign_in_provider' in request.auth.token.firebase) &&
-        request.auth.token.firebase.sign_in_provider == 'google.com';
+        request.auth.token.firebase.sign_in_provider == 'custom';
     }
 
     function isOwnerAdminDoc(uid) {
@@ -305,6 +306,7 @@ service cloud.firestore {
              data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
              data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
              data.type is string && data.type.size() >= 1 && data.type.size() <= 40 &&
+             (!('programmeId' in data) || (data.programmeId is string && data.programmeId.size() <= 128)) &&
              data.isRead is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -662,14 +664,19 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(materialId);
       allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(materialId) && isValidLearningMaterial(incoming()) && (
-        isAdmin() || (isInstructor() && incoming().authorUid == request.auth.uid)
+        isAdmin() ||
+        (isAssignedCourseInstructor(incoming().programmeId) && incoming().authorUid == request.auth.uid)
       );
       allow update: if isSignedIn() && isValidId(materialId) && isValidLearningMaterial(incoming()) &&
+                       incoming().programmeId == existing().programmeId &&
+                       incoming().authorUid == existing().authorUid &&
                        incoming().createdAt == existing().createdAt && (
-        isAdmin() || (isInstructor() && existing().authorUid == request.auth.uid)
+        isAdmin() ||
+        (isAssignedCourseInstructor(existing().programmeId) && existing().authorUid == request.auth.uid)
       );
       allow delete: if isSignedIn() && isValidId(materialId) && (
-        isAdmin() || (isInstructor() && existing().authorUid == request.auth.uid)
+        isAdmin() ||
+        (isAssignedCourseInstructor(existing().programmeId) && existing().authorUid == request.auth.uid)
       );
     }
 
@@ -682,7 +689,9 @@ service cloud.firestore {
       );
       allow create: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) && (
         isAdmin() ||
-        (isInstructor() && incoming().type in ['result', 'attendance']) ||
+        (incoming().type in ['result', 'attendance'] &&
+         ('programmeId' in incoming()) &&
+         isAssignedCourseInstructor(incoming().programmeId)) ||
         (incoming().userId == request.auth.uid && incoming().type in ['general', 'announcement'])
       );
       allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
@@ -709,13 +718,33 @@ service cloud.firestore {
         isAdmin()
       );
       allow create: if isSignedIn() && isValidId(roomId) && isValidChatRoom(incoming()) && (
-        isAdmin() || request.auth.uid in incoming().memberUids
+        isAdmin() ||
+        (request.auth.uid in incoming().memberUids && (
+          (roomId == 'general_student_lounge' &&
+           incoming().roomType == 'group' &&
+           incoming().isGroupPublic == true &&
+           incoming().title == 'JY-Computers Student Lounge') ||
+          (roomId.matches('^dm_.*') &&
+           incoming().roomType == 'direct' &&
+           incoming().isGroupPublic == false &&
+           incoming().memberUids.size() == 2 &&
+           (!('lastSenderName' in incoming()) || incoming().lastSenderName != 'Administration')) ||
+          (incoming().roomType in ['group', 'course'] &&
+           incoming().isGroupPublic == true &&
+           (!('lastSenderName' in incoming()) || incoming().lastSenderName != 'Administration'))
+        ))
       );
       allow update: if isSignedIn() && isValidId(roomId) && isValidChatRoom(incoming()) &&
                        incoming().createdAt == existing().createdAt && (
         isAdmin() ||
-        existing().isGroupPublic == true ||
-        request.auth.uid in existing().memberUids
+        ((existing().isGroupPublic == true || request.auth.uid in existing().memberUids) &&
+         incoming().roomType == existing().roomType &&
+         incoming().title == existing().title &&
+         incoming().programmeId == existing().programmeId &&
+         incoming().memberUids == existing().memberUids &&
+         incoming().isGroupPublic == existing().isGroupPublic &&
+         (!('lastSenderName' in incoming()) || incoming().lastSenderName != 'Administration') &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['typingUids', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'updatedAt']))
       );
       allow delete: if isAdmin() && isValidId(roomId);
 
@@ -745,7 +774,13 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt && (
           isAdmin() ||
           ((existing().isGroupPublic == true || request.auth.uid in existing().memberUids) &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reported']))
+           incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reported']) &&
+           (incoming().readBy == existing().readBy ||
+            (!(request.auth.uid in existing().readBy) &&
+             incoming().readBy.hasAll(existing().readBy) &&
+             incoming().readBy.size() == existing().readBy.size() + 1 &&
+             request.auth.uid in incoming().readBy)) &&
+           (incoming().reported == existing().reported || incoming().reported == true))
         );
         allow delete: if isAdmin() && isValidId(roomId) && isValidId(messageId);
       }

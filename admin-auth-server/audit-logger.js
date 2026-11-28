@@ -14,14 +14,15 @@ const SAFE_DEVICE_STRING_FIELDS = [
   "appPackage",
 ];
 
+const OWNER_ADMIN_UID = "msUb7EcbUye0HyBqCNMe7FCIKvA3";
+
 const FORBIDDEN_KEY_PATTERN =
-  /^(password|pass|passwd|pwd|secret|token|customtoken|sessiontoken|csrftoken|recoverykey|hash|salt|cookie|authorization|username|credential|credentials|apikey)$/i;
+  /^(password|pass|passwd|pwd|secret|token|idtoken|customtoken|sessiontoken|csrftoken|recoverykey|totpsecret|sharedsecretkey|hash|salt|cookie|authorization|username|credential|credentials|apikey)$/i;
 
 function sanitizeScalarString(value, maxLen = 120) {
   if (typeof value !== "string") return "";
   const cleaned = value.replace(/[\r\n\t\u0000-\u001f]+/g, " ").trim().slice(0, maxLen);
   if (!cleaned) return "";
-  // Scrub accidental token/hash material if submitted inside device metadata
   if (/^scrypt\$|^bearer\s+|^eyJ[A-Za-z0-9_-]+\./i.test(cleaned)) {
     return "[REDACTED]";
   }
@@ -75,6 +76,11 @@ function stripSensitiveFieldsDeep(value) {
     }
     return out;
   }
+  if (typeof value === "string") {
+    if (/^scrypt\$|^bearer\s+|^eyJ[A-Za-z0-9_-]+\./i.test(value.trim())) {
+      return "[REDACTED]";
+    }
+  }
   return value;
 }
 
@@ -82,6 +88,7 @@ function buildAuditDocument({
   eventType,
   outcome,
   usernameMatched = false,
+  targetUid = OWNER_ADMIN_UID,
   reason,
   clientIp,
   deviceInfo,
@@ -90,7 +97,7 @@ function buildAuditDocument({
   const doc = {
     eventType: sanitizeScalarString(String(eventType || "UNKNOWN_EVENT"), 64),
     outcome: sanitizeScalarString(String(outcome || "unknown"), 32),
-    targetUid: "jy_single_owner_admin",
+    targetUid: sanitizeScalarString(String(targetUid || OWNER_ADMIN_UID), 128) || OWNER_ADMIN_UID,
     usernameMatched: Boolean(usernameMatched),
     reason: sanitizeScalarString(String(reason || ""), 240),
     clientIp: sanitizeScalarString(String(clientIp || "unknown"), 64) || "unknown",
@@ -124,17 +131,48 @@ function toFirestoreRestValue(val) {
   return { stringValue: String(val) };
 }
 
+function toFirestoreRestFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreRestValue(v);
+    }
+  }
+  return fields;
+}
+
+function fromFirestoreRestValue(val) {
+  if (!val || typeof val !== "object") return undefined;
+  if ("nullValue" in val) return null;
+  if ("booleanValue" in val) return Boolean(val.booleanValue);
+  if ("integerValue" in val) return Number(val.integerValue);
+  if ("doubleValue" in val) return Number(val.doubleValue);
+  if ("stringValue" in val) return String(val.stringValue);
+  if ("timestampValue" in val) return String(val.timestampValue);
+  if ("arrayValue" in val) {
+    const values = val.arrayValue?.values;
+    return Array.isArray(values) ? values.map(fromFirestoreRestValue) : [];
+  }
+  if ("mapValue" in val) {
+    return fromFirestoreRestFields(val.mapValue?.fields || {});
+  }
+  return undefined;
+}
+
+function fromFirestoreRestFields(fields) {
+  const out = {};
+  for (const [k, v] of Object.entries(fields || {})) {
+    out[k] = fromFirestoreRestValue(v);
+  }
+  return out;
+}
+
 async function writeAuditToFirestoreEmulator(entry, { emulatorHost, projectId, databaseId }) {
   const host = String(emulatorHost || "").replace(/^https?:\/\//, "").trim();
   if (!host) return false;
   const url = `http://${host}/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/admin_auth_audit`;
 
-  const fields = {};
-  for (const [k, v] of Object.entries(entry)) {
-    if (v !== undefined) {
-      fields[k] = toFirestoreRestValue(v);
-    }
-  }
+  const fields = toFirestoreRestFields(entry);
   fields.createdAt = { timestampValue: entry.timestampIso || new Date().toISOString() };
 
   const resp = await fetch(url, {
@@ -158,5 +196,9 @@ module.exports = {
   sanitizeDeviceInfo,
   stripSensitiveFieldsDeep,
   buildAuditDocument,
+  toFirestoreRestValue,
+  toFirestoreRestFields,
+  fromFirestoreRestValue,
+  fromFirestoreRestFields,
   writeAuditToFirestoreEmulator,
 };

@@ -2,7 +2,13 @@
 
 const crypto = require("node:crypto");
 
-const SINGLE_ADMIN_UID = "jy_single_owner_admin";
+const OWNER_ADMIN_UID = "msUb7EcbUye0HyBqCNMe7FCIKvA3";
+const OWNER_ADMIN_EMAIL = "joshua.dangana@gmail.com";
+const EXPECTED_PROJECT_ID = "gen-lang-client-0200990761";
+const ADMIN_CLAIM_KEY = "jySingleAdmin";
+const REQUIRED_ADMIN_ROLE = "admin";
+const DEFAULT_ADMIN_USERNAME = "jyadmin";
+const SINGLE_ADMIN_UID = OWNER_ADMIN_UID;
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
@@ -146,6 +152,12 @@ function createEmulatorCustomToken(uid, claims = {}) {
 }
 
 module.exports = {
+  OWNER_ADMIN_UID,
+  OWNER_ADMIN_EMAIL,
+  EXPECTED_PROJECT_ID,
+  ADMIN_CLAIM_KEY,
+  REQUIRED_ADMIN_ROLE,
+  DEFAULT_ADMIN_USERNAME,
   SINGLE_ADMIN_UID,
   DUMMY_KEY,
   hashSecret,

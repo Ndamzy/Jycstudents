@@ -9,6 +9,7 @@ import com.example.data.model.Enrollment
 import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.LearningMaterial
 import com.example.data.model.Programme
+import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.firebase.Firebase
@@ -27,7 +28,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
+class CourseAndAcademicRepository(
+  private val db: FirebaseFirestore,
+) {
   constructor(
     context: Context
   ) : this(
@@ -40,7 +43,10 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
 
   private fun requireUserId(): String =
     auth.currentUser?.uid
-      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+      ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+
+  private suspend fun requireAdminAccess(): Result<String> =
+    AdminAuthClient.verifyCurrentAdminAccess(auth)
 
   fun observeProgrammes(): Flow<List<Programme>> = flow {
     requireUserId()
@@ -60,7 +66,8 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun saveProgramme(programme: Programme): Result<String> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef =
       if (programme.id.isBlank()) {
         db.collection("programmes").document()
@@ -156,7 +163,8 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun toggleProgrammeActive(programmeId: String, active: Boolean): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef = db.collection("programmes").document(programmeId)
     return try {
       docRef
@@ -177,7 +185,8 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun deleteProgramme(programmeId: String): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef = db.collection("programmes").document(programmeId)
     return try {
       docRef.delete().await()
@@ -191,7 +200,11 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeEnrollments(role: String, uid: String): Flow<List<Enrollment>> = flow {
-    requireUserId()
+    if (role == "admin") {
+      requireAdminAccess().getOrThrow()
+    } else {
+      requireUserId()
+    }
     val query =
       when (role) {
         "admin" -> db.collection("enrollments")
@@ -263,7 +276,8 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun updateEnrollmentStatus(enrollmentId: String, status: String): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
     val docRef = db.collection("enrollments").document(enrollmentId)
     return try {
       docRef
@@ -284,7 +298,11 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeAttendance(role: String, uid: String): Flow<List<AttendanceRecord>> = flow {
-    requireUserId()
+    if (role == "admin") {
+      requireAdminAccess().getOrThrow()
+    } else {
+      requireUserId()
+    }
     val query =
       when (role) {
         "admin" -> db.collection("attendance")
@@ -362,7 +380,11 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeResults(role: String, uid: String): Flow<List<AcademicResult>> = flow {
-    requireUserId()
+    if (role == "admin") {
+      requireAdminAccess().getOrThrow()
+    } else {
+      requireUserId()
+    }
     val query =
       when (role) {
         "admin" -> db.collection("results")
@@ -459,6 +481,7 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
             "title" to "Academic Result Published",
             "message" to "${programme.title}: Total $total/100 (Grade $grade)",
             "type" to "result",
+            "programmeId" to programme.id,
             "isRead" to false,
             "createdAt" to FieldValue.serverTimestamp(),
           ),
@@ -475,7 +498,11 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeCertificates(isAdmin: Boolean, uid: String): Flow<List<Certificate>> = flow {
-    requireUserId()
+    if (isAdmin) {
+      requireAdminAccess().getOrThrow()
+    } else {
+      requireUserId()
+    }
     val query =
       if (isAdmin) {
         db.collection("certificates")
@@ -508,7 +535,9 @@ class CourseAndAcademicRepository(private val db: FirebaseFirestore) {
     signatoryName: String,
     signatoryTitle: String,
   ): Result<String> {
-    val adminUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val adminUid = adminCheck.getOrThrow()
     val certRef = db.collection("certificates").document()
     val code = "JYC-CERT-${UUID.randomUUID().toString().take(8).uppercase()}"
     return try {

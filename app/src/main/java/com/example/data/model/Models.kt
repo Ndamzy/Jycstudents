@@ -282,6 +282,7 @@ data class AppNotification(
   val title: String = "",
   val message: String = "",
   val type: String = "announcement",
+  val programmeId: String = "",
   val isRead: Boolean = false,
   @ServerTimestamp val createdAt: Timestamp? = null,
 )
@@ -355,6 +356,10 @@ object JyCatalogDefaults {
   const val SINGLE_ADMIN_UID = "msUb7EcbUye0HyBqCNMe7FCIKvA3"
   const val SINGLE_ADMIN_ROLE_LABEL = "Single Owner Administrator"
   const val OWNER_ADMIN_EMAIL = "joshua.dangana@gmail.com"
+  const val ADMIN_USERNAME = "jyadmin"
+  const val ADMIN_CLAIM_KEY = "jySingleAdmin"
+  const val REQUIRED_ADMIN_ROLE = "admin"
+  const val ADMIN_SIGN_IN_PROVIDER = "custom"
 
   fun isOwnerAdminIdentity(
     uid: String,
@@ -365,6 +370,23 @@ object JyCatalogDefaults {
       emailVerified &&
       !email.isNullOrBlank() &&
       email.trim().equals(OWNER_ADMIN_EMAIL, ignoreCase = true)
+
+  fun isPinnedAdminCustomTokenIdentity(
+    uid: String,
+    email: String? = null,
+    emailVerified: Boolean = true,
+  ): Boolean =
+    uid.trim() == SINGLE_ADMIN_UID &&
+      (email.isNullOrBlank() ||
+        (emailVerified && email.trim().equals(OWNER_ADMIN_EMAIL, ignoreCase = true)))
+
+  fun hasVerifiedAdminClaims(
+    claims: Map<String, Any?>,
+    signInProvider: String?,
+  ): Boolean =
+    claims[ADMIN_CLAIM_KEY] == true &&
+      claims["role"] == REQUIRED_ADMIN_ROLE &&
+      signInProvider == ADMIN_SIGN_IN_PROVIDER
 
   const val OFFICIAL_PRIMARY_PHONE = "08156879310"
   const val OFFICIAL_ALT_PHONE = "09167689248"

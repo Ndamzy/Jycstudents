@@ -1,29 +1,45 @@
-# JY-COMPUTERS Owner Administrator Authentication & Custom Claims
+# JY-COMPUTERS Owner-Only Administrator Auth & Payment Server
 
-JY-COMPUTERS uses **Option A: Exclusive Owner Google Sign-In with Firebase Custom Claims** for single-administrator authorization on project `gen-lang-client-0200990761`.
+JY-COMPUTERS uses **Username & Password Authentication (`jyadmin`) + Firebase Custom Token (`{ jySingleAdmin: true, role: "admin" }`)** for the single owner administrator (`joshua.dangana@gmail.com`, UID `msUb7EcbUye0HyBqCNMe7FCIKvA3`) on Firebase project `gen-lang-client-0200990761` (Firestore database `ai-studio-android-jycomput-682cf32f-41f3-47bf-a6b2-6ad57154d3a5`), while preserving **Google Sign-In** for students and customers.
 
-## Active Architecture (Option A)
-- **Single Authorized Identity**: Only the verified Google Sign-In account `joshua.dangana@gmail.com` (`firebase.sign_in_provider == 'google.com'`, `email_verified == true`) with server-assigned custom claims `{ jySingleAdmin: true, role: "admin" }` is recognized as administrator by both `firestore.rules` and the Android client (`AdminAuthClient`, `ProfileAndSettingsRepository.isUidAdmin`).
-- **No Second Admin**: Clients, students, instructors, and other Google accounts cannot assign `role: "admin"` in Firestore or mint Firebase custom claims. Even another user possessing spoofed claims fails the exact `email == 'joshua.dangana@gmail.com'` check in `firestore.rules` and Kotlin.
-- **No Unverified Client Secrets**: No service account keys, passwords, or hardcoded recovery secrets exist in the APK.
+## Security Guarantees
 
-## Provisioning Owner Custom Claims (Server-Side Admin SDK)
-Because this AI Studio container does not hold Google Cloud IAM / Admin SDK credentials for `gen-lang-client-0200990761`, the owner must run `provision-firebase-admin.js` once from Google Cloud Shell or a workstation with Application Default Credentials:
+- **Single Owner Identity**: Only username `jyadmin` mapped exclusively to UID `msUb7EcbUye0HyBqCNMe7FCIKvA3` (`joshua.dangana@gmail.com`) with Firebase custom token (`firebase.sign_in_provider == 'custom'`) and `{ jySingleAdmin: true, role: "admin" }` is authorized across `firestore.rules`, Android, and `admin-auth-server/server.js`.
+- **No Public Admin Registration**: `/admin/register`, `/admin/create`, `/admin/signup`, and `/admin/grant` always return `403`.
+- **Protected Server Credentials (`admin_security/credentials`)**: Admin password and recovery key are stored exclusively as salted `scrypt` hashes in `admin_security` (completely blocked from all client reads/writes in `firestore.rules`) or server environment variables (`ADMIN_PASSWORD_HASH`, `ADMIN_RECOVERY_KEY_HASH`). No plaintext password or hash is ever stored in the APK or Android source code.
+- **Persistent Multi-Instance Storage**: Sessions (`admin_sessions`), per-IP rate limiting (`admin_login_throttle`), and redacted audit logs (`admin_auth_audit`) are stored in Cloud Firestore (all locked from client reads/writes in `firestore.rules`).
 
-1. Sign in once in the Android app using Google Sign-In (`joshua.dangana@gmail.com`) so your Firebase Auth UID exists.
-2. Run in Google Cloud Shell:
+## Initial Password & Claims Setup
+
+1. **Assign Custom Claims (`{ jySingleAdmin: true, role: "admin" }`)**:
    ```bash
-   cd admin-auth-server
-   npm install
-   GOOGLE_CLOUD_PROJECT=gen-lang-client-0200990761 node provision-firebase-admin.js --revoke-others
+   GOOGLE_CLOUD_PROJECT=gen-lang-client-0200990761 node admin-auth-server/provision-firebase-admin.js
+   GOOGLE_CLOUD_PROJECT=gen-lang-client-0200990761 node admin-auth-server/provision-firebase-admin.js --apply --clean-legacy --revoke-others
    ```
-3. Sign out and sign back in under **Administrator Login -> Administrator Sign In with Google (Owner Only)** so your refreshed Firebase ID token contains `{ jySingleAdmin: true, role: "admin" }`.
 
-## Legacy `admin-auth-server` (Optional / Undeployed)
-`server.js` and `provision-admin.js` in this folder implement an optional Node/Cloud Run backend for custom-token issuance and write-only `/admin_auth_audit` logging. It is **not deployed** in the active Option A mobile architecture and is **not** called by the Android app (`ADMIN_AUTH_ENDPOINT_URL` is unused).
+2. **Provision Owner Password Hash (`jyadmin`) & Session Secret**:
+   ```bash
+   GOOGLE_CLOUD_PROJECT=gen-lang-client-0200990761 node admin-auth-server/provision-admin.js --write-firestore
+   ```
+   Or configure `ADMIN_USERNAME=jyadmin`, `ADMIN_PASSWORD_HASH`, `ADMIN_RECOVERY_KEY_HASH`, and `ADMIN_SESSION_SECRET` in Cloud Run Secret Manager / environment variables.
 
-## Local Security Test Suite
+## Owner Password Recovery
+
+- In the Android app under **Account & Support Help → Owner Administrator Password Recovery**, sign in with the verified owner Google account (`joshua.dangana@gmail.com`) or enter the offline `OWNER_RECOVERY_KEY` alongside a new strong password (`>= 12` characters with upper, lower, digit, and symbol).
+- The server (`POST /admin/recover`) updates the `scrypt` password hash in `admin_security/credentials`, revokes Firebase refresh tokens, and invalidates all active `admin_sessions`.
+
+## Endpoints
+
+- `GET /health`
+- `POST /admin/login` — Verifies `jyadmin` + `scrypt` password, per-IP rate-limits failures, mints a Firebase Custom Token (`{ jySingleAdmin: true, role: "admin" }`), and issues a server session.
+- `POST /admin/verify` — Verifies a Firebase Custom-Token ID token on app launch/session resume and re-issues a backend session.
+- `POST /admin/setup` — Owner-Google-verified write-once initial password setup (returns `403` once configured).
+- `POST /admin/recover` — Owner-verified password reset (revokes all sessions).
+- `POST /admin/refresh`, `GET /admin/session`, `GET /admin/audit-logs`, `POST /admin/logout`
+- `POST /payments/verify` — Authenticated Paystack verification reconciled with Firestore `payments`.
+
+## Run Tests Locally
+
 ```bash
-cd admin-auth-server
-npm test
+node --test admin-auth-server/server.test.js
 ```

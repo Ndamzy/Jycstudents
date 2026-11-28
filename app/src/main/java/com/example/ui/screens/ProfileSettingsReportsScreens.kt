@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.TableChart
@@ -299,6 +300,7 @@ fun AdminSettingsScreen(
   onSaveSettings: (InstitutionSettings) -> Unit,
   onSeedDefaults: () -> Unit,
   onOpenServices: () -> Unit = {},
+  onRequireRelogin: () -> Unit = {},
   onNotify: (String) -> Unit,
 ) {
   var name by remember(settings) { mutableStateOf(settings.institutionName) }
@@ -321,12 +323,35 @@ fun AdminSettingsScreen(
   var sigName by remember(settings) { mutableStateOf(settings.signatoryName) }
   var sigTitle by remember(settings) { mutableStateOf(settings.signatoryTitle) }
 
+  @Suppress("UNUSED_VARIABLE")
+  val unusedRelogin = onRequireRelogin
+
   Column(
     modifier =
       Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).testTag("admin_settings_screen"),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     AboutAndContactCard(settings = settings, onNotify = onNotify)
+
+    SectionHeader("Owner Administrator Security")
+    Card(
+      shape = RoundedCornerShape(16.dp),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+      modifier = Modifier.fillMaxWidth().testTag("admin_security_status_card"),
+    ) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Filled.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Exclusive Owner Authorization", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        }
+        ProfileFieldRow("Authorized Owner", JyCatalogDefaults.OWNER_ADMIN_EMAIL)
+        ProfileFieldRow("Admin Username", JyCatalogDefaults.ADMIN_USERNAME)
+        ProfileFieldRow("Pinned UID", JyCatalogDefaults.SINGLE_ADMIN_UID)
+        ProfileFieldRow("Required Claims", "jySingleAdmin=true, role=admin")
+        ProfileFieldRow("Sign-In Method", "Backend Credentials + Firebase Custom Token")
+      }
+    }
 
     SectionHeader("Institution & Official Contact Details")
     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Institution Name") }, modifier = Modifier.fillMaxWidth())

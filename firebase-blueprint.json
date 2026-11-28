@@ -30,7 +30,7 @@
     },
     "AdminRole": {
       "title": "AdminRole",
-      "description": "Single exclusive owner administrator registry entry (uid = jy_single_owner_admin).",
+      "description": "Single exclusive owner administrator registry entry (uid = msUb7EcbUye0HyBqCNMe7FCIKvA3).",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },

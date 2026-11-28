@@ -72,6 +72,9 @@ class JyMainViewModel(
   private val _roleVerificationComplete = MutableStateFlow(false)
   val roleVerificationComplete: StateFlow<Boolean> = _roleVerificationComplete.asStateFlow()
 
+  private val _adminVerificationError = MutableStateFlow<String?>(null)
+  val adminVerificationError: StateFlow<String?> = _adminVerificationError.asStateFlow()
+
   private val _workspaceOverride = MutableStateFlow<String?>(null)
   val workspaceOverride: StateFlow<String?> = _workspaceOverride.asStateFlow()
 
@@ -98,16 +101,14 @@ class JyMainViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), UiState.Loading)
 
   val activeRole: StateFlow<String> =
-    combine(_isAdminVerified, _isInstructorVerified, userProfileState, _workspaceOverride) {
+    combine(_isAdminVerified, _isInstructorVerified, _workspaceOverride) {
         isAdmin,
         isInst,
-        profileUi,
         override ->
         val baseRole =
           when {
             isAdmin -> "admin"
             isInst -> "instructor"
-            profileUi is UiState.Success -> profileUi.data?.role ?: "student"
             else -> "student"
           }
         if (isAdmin && override != null) override else baseRole
@@ -165,20 +166,29 @@ class JyMainViewModel(
   init {
     viewModelScope.launch {
       try {
-        val admin = profileRepo.isUidAdmin(currentUserId)
-        _isAdminVerified.value = admin
-        if (!admin) {
-          _isInstructorVerified.value = profileRepo.isUidInstructor(currentUserId)
+        if (currentUserId == JyCatalogDefaults.SINGLE_ADMIN_UID) {
+          val synced = AdminAuthClient.syncDirectFirebaseSession()
+          val admin = synced && profileRepo.isUidAdmin(currentUserId)
+          _isAdminVerified.value = admin
+          if (admin) {
+            _adminVerificationError.value = null
+            profileRepo.seedInitialInstitutionIfNeeded()
+            profileRepo.ensureAdminDirectoryEntry(
+              uid = currentUserId,
+              fullName = currentUserDisplayName,
+              email = currentUserEmail,
+            )
+            profileRepo.updateOnlinePresence(true)
+          } else {
+            _adminVerificationError.value =
+              "Administrator verification required: sign in via Administrator Login with username '${JyCatalogDefaults.ADMIN_USERNAME}' and password (with ADMIN_AUTH_ENDPOINT_URL reachable)."
+          }
         } else {
-          AdminAuthClient.syncDirectFirebaseSession(currentUserId)
-          profileRepo.seedInitialInstitutionIfNeeded()
-          profileRepo.ensureAdminDirectoryEntry(
-            uid = currentUserId,
-            fullName = currentUserDisplayName,
-            email = currentUserEmail,
-          )
+          _isAdminVerified.value = false
+          _adminVerificationError.value = null
+          _isInstructorVerified.value = profileRepo.isUidInstructor(currentUserId)
+          profileRepo.updateOnlinePresence(true)
         }
-        profileRepo.updateOnlinePresence(true)
       } finally {
         _roleVerificationComplete.value = true
       }
@@ -224,7 +234,7 @@ class JyMainViewModel(
   fun validateActiveAdminSession(onExpired: () -> Unit) {
     if (!_isAdminVerified.value) return
     if (
-      !JyCatalogDefaults.isOwnerAdminIdentity(
+      !JyCatalogDefaults.isPinnedAdminCustomTokenIdentity(
         uid = currentUserId,
         email = currentUserEmail,
         emailVerified = currentUserEmailVerified,
@@ -245,11 +255,9 @@ class JyMainViewModel(
     }
     viewModelScope.launch {
       val valid =
-        if (AdminAuthClient.hasActiveSession()) {
-          AdminAuthClient.refreshSession() && profileRepo.isUidAdmin(currentUserId)
-        } else {
+        AdminAuthClient.hasActiveSession() &&
+          AdminAuthClient.refreshSession() &&
           profileRepo.isUidAdmin(currentUserId)
-        }
       if (!valid) {
         AdminAuthClient.logout()
         _isAdminVerified.value = false
@@ -868,7 +876,14 @@ class JyMainViewModel(
           evidenceBase64 = "",
         )
       if (res.isSuccess) {
-        val verify = PaymentGatewayClient.verifyTransactionWithBackend(ref, amountNaira, studentId)
+        val paymentId = res.getOrThrow()
+        val verify =
+          PaymentGatewayClient.verifyTransactionWithBackend(
+            reference = ref,
+            amountNaira = amountNaira,
+            studentIdNumber = studentId,
+            paymentId = paymentId,
+          )
         _feedbackMessage.value =
           when (verify) {
             is GatewayVerificationResult.Verified -> "Payment verified: ${verify.message}"

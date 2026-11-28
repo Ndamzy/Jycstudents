@@ -39,12 +39,15 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -91,6 +94,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -335,9 +342,50 @@ fun LoginScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val credentialManager = remember { CredentialManager.create(context) }
-  var selectedPortalTab by remember { mutableIntStateOf(0) } // 0 = Student Login, 1 = Admin Login
+  var selectedPortalTab by remember { mutableIntStateOf(0) } // 0 = Student Login, 1 = Administrator Login
   var isLoading by remember { mutableStateOf(false) }
   var errorMsg by remember { mutableStateOf<String?>(null) }
+  var infoMsg by remember { mutableStateOf<String?>(null) }
+  var adminUsername by remember { mutableStateOf("") }
+  var adminPassword by remember { mutableStateOf("") }
+  var showAdminPassword by remember { mutableStateOf(false) }
+
+  fun submitAdminLogin() {
+    errorMsg = null
+    infoMsg = null
+    isLoading = true
+    scope.launch {
+      when (
+        val result =
+          AdminAuthClient.loginWithUsernameAndPassword(
+            username = adminUsername,
+            password = adminPassword,
+          )
+      ) {
+        is AdminAuthResult.Success -> {
+          adminPassword = ""
+          isLoading = false
+          onAuthSuccess()
+        }
+        is AdminAuthResult.SetupRequired -> {
+          isLoading = false
+          errorMsg = result.message
+        }
+        is AdminAuthResult.ServiceUnavailable -> {
+          isLoading = false
+          errorMsg = result.message
+        }
+        is AdminAuthResult.LockedOut -> {
+          isLoading = false
+          errorMsg = result.message
+        }
+        is AdminAuthResult.Failed -> {
+          isLoading = false
+          errorMsg = result.message
+        }
+      }
+    }
+  }
 
   Scaffold(
     topBar = {
@@ -362,16 +410,24 @@ fun LoginScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         OfficialJyLogoBadge(size = 104.dp, cornerRadius = 20.dp)
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
-          if (selectedPortalTab == 1) "Owner Administrator Login" else "Student Sign In",
+          JyCatalogDefaults.OFFICIAL_SLOGAN,
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.SemiBold,
+          textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+          if (selectedPortalTab == 1) "Administrator Login" else "Student Sign In",
           style = MaterialTheme.typography.headlineMedium,
           fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
           if (selectedPortalTab == 1) {
-            "Exclusive JY-COMPUTERS owner sign-in restricted to ${JyCatalogDefaults.OWNER_ADMIN_EMAIL} with Firebase custom claims."
+            "Restricted exclusively to the single JY-COMPUTERS Owner Administrator."
           } else {
             "Sign in with your Google account to access the Student Portal, courses, payments, and services."
           },
@@ -388,6 +444,7 @@ fun LoginScreen(
             onClick = {
               selectedPortalTab = 0
               errorMsg = null
+              infoMsg = null
             },
             text = { Text("Student Login") },
             icon = { Icon(Icons.Filled.School, contentDescription = null) },
@@ -398,6 +455,7 @@ fun LoginScreen(
             onClick = {
               selectedPortalTab = 1
               errorMsg = null
+              infoMsg = null
             },
             text = { Text("Administrator Login") },
             icon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null) },
@@ -425,7 +483,7 @@ fun LoginScreen(
               )
               Spacer(modifier = Modifier.width(8.dp))
               Text(
-                if (selectedPortalTab == 1) "Single-Administrator Access Control"
+                if (selectedPortalTab == 1) "Owner Administrator Credentials"
                 else "Student & Enrolment Access",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -445,6 +503,7 @@ fun LoginScreen(
               Button(
                 onClick = {
                   errorMsg = null
+                  infoMsg = null
                   isLoading = true
                   GoogleAuthHelper.onGoogleSignInClicked(
                     context = context,
@@ -482,58 +541,74 @@ fun LoginScreen(
               }
             } else {
               Text(
-                "Only the verified owner Google account (${JyCatalogDefaults.OWNER_ADMIN_EMAIL}) with server-assigned Firebase custom claims can enter the Administrator Dashboard. Student, instructor, and any other Google accounts are rejected.",
+                "Enter your owner administrator username and password. Public administrator sign-up is permanently disabled.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
               )
+              Spacer(modifier = Modifier.height(16.dp))
+
+              OutlinedTextField(
+                value = adminUsername,
+                onValueChange = {
+                  adminUsername = it
+                  errorMsg = null
+                },
+                label = { Text("Administrator Username") },
+                placeholder = { Text("Enter username") },
+                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                singleLine = true,
+                enabled = !isLoading,
+                keyboardOptions =
+                  KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next,
+                  ),
+                modifier = Modifier.fillMaxWidth().testTag("admin_username_input"),
+              )
+              Spacer(modifier = Modifier.height(12.dp))
+
+              OutlinedTextField(
+                value = adminPassword,
+                onValueChange = {
+                  adminPassword = it
+                  errorMsg = null
+                },
+                label = { Text("Administrator Password") },
+                placeholder = { Text("Enter password") },
+                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                trailingIcon = {
+                  IconButton(
+                    onClick = { showAdminPassword = !showAdminPassword },
+                    modifier = Modifier.testTag("admin_password_toggle"),
+                  ) {
+                    Icon(
+                      imageVector =
+                        if (showAdminPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                      contentDescription =
+                        if (showAdminPassword) "Hide password" else "Show password",
+                    )
+                  }
+                },
+                singleLine = true,
+                enabled = !isLoading,
+                visualTransformation =
+                  if (showAdminPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions =
+                  KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                  ),
+                keyboardActions = KeyboardActions(onDone = { if (!isLoading) submitAdminLogin() }),
+                modifier = Modifier.fillMaxWidth().testTag("admin_password_input"),
+              )
               Spacer(modifier = Modifier.height(18.dp))
 
               Button(
-                onClick = {
-                  errorMsg = null
-                  isLoading = true
-                  AdminAuthClient.setLoginInProgress(true)
-                  GoogleAuthHelper.onGoogleSignInClicked(
-                    context = context,
-                    credentialManager = credentialManager,
-                    scope = scope,
-                    onAuthSuccess = {
-                      scope.launch {
-                        when (val result = AdminAuthClient.verifyOwnerGoogleSignIn()) {
-                          is AdminAuthResult.Success -> {
-                            isLoading = false
-                            onAuthSuccess()
-                          }
-                          is AdminAuthResult.LockedOut -> {
-                            GoogleAuthHelper.signOut(credentialManager = credentialManager, scope = scope)
-                            isLoading = false
-                            errorMsg = result.message
-                          }
-                          is AdminAuthResult.Failed -> {
-                            GoogleAuthHelper.signOut(credentialManager = credentialManager, scope = scope)
-                            isLoading = false
-                            errorMsg = result.message
-                          }
-                        }
-                      }
-                    },
-                    onAuthError = { msg ->
-                      AdminAuthClient.setLoginInProgress(false)
-                      isLoading = false
-                      errorMsg = msg
-                    },
-                    onAuthCancelled = {
-                      AdminAuthClient.setLoginInProgress(false)
-                      isLoading = false
-                      errorMsg =
-                        "Administrator Google Sign-In was cancelled. Select ${JyCatalogDefaults.OWNER_ADMIN_EMAIL} to continue."
-                    },
-                  )
-                },
+                onClick = { submitAdminLogin() },
                 enabled = !isLoading,
                 modifier =
-                  Modifier.fillMaxWidth().height(54.dp).testTag("admin_google_sign_in_button"),
+                  Modifier.fillMaxWidth().height(54.dp).testTag("admin_login_submit_button"),
                 shape = RoundedCornerShape(14.dp),
               ) {
                 if (isLoading) {
@@ -543,15 +618,28 @@ fun LoginScreen(
                     strokeWidth = 2.dp,
                   )
                   Spacer(modifier = Modifier.width(10.dp))
-                  Text("Verifying Owner Claims...")
+                  Text("Signing In...")
                 } else {
-                  Icon(Icons.Filled.AdminPanelSettings, contentDescription = null)
+                  Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
                   Spacer(modifier = Modifier.width(8.dp))
-                  Text(
-                    "Administrator Sign In with Google (Owner Only)",
-                    style = MaterialTheme.typography.labelLarge,
-                  )
+                  Text("Sign In", style = MaterialTheme.typography.labelLarge)
                 }
+              }
+            }
+
+            if (infoMsg != null) {
+              Spacer(modifier = Modifier.height(14.dp))
+              Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("admin_login_info_banner"),
+              ) {
+                Text(
+                  text = infoMsg!!,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  style = MaterialTheme.typography.bodySmall,
+                  modifier = Modifier.padding(12.dp),
+                )
               }
             }
 
@@ -578,7 +666,7 @@ fun LoginScreen(
           onClick = onOpenRecovery,
           modifier = Modifier.testTag("login_recovery_link"),
         ) {
-          Text("Account & Owner Access Help")
+          Text("Forgot Password / Owner Access Help")
         }
       }
     }
@@ -591,14 +679,36 @@ fun AccountRecoveryScreen(onBack: () -> Unit) {
   BackHandler(onBack = onBack)
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val credentialManager = remember { CredentialManager.create(context) }
   val snackbarHostState = remember { SnackbarHostState() }
   val defaultSettings = remember { InstitutionSettings() }
+
+  var newPassword by remember { mutableStateOf("") }
+  var confirmPassword by remember { mutableStateOf("") }
+  var recoveryKey by remember { mutableStateOf("") }
+  var showPasswords by remember { mutableStateOf(false) }
+  var isBusy by remember { mutableStateOf(false) }
+  var statusMessage by remember { mutableStateOf<String?>(null) }
+  var errorMessage by remember { mutableStateOf<String?>(null) }
+  var generatedRecoveryKey by remember { mutableStateOf<String?>(null) }
+
+  fun validatePasswordsLocally(): Boolean {
+    if (newPassword.length < 10) {
+      errorMessage = "Password must be at least 10 characters with uppercase, lowercase, number, and symbol."
+      return false
+    }
+    if (newPassword != confirmPassword) {
+      errorMessage = "New password and confirmation do not match."
+      return false
+    }
+    return true
+  }
 
   Scaffold(
     snackbarHost = { SnackbarHost(snackbarHostState) },
     topBar = {
       TopAppBar(
-        title = { Text("Account & Support Help") },
+        title = { Text("Account & Password Recovery") },
         navigationIcon = {
           IconButton(onClick = onBack, modifier = Modifier.testTag("recovery_back_button")) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -618,9 +728,255 @@ fun AccountRecoveryScreen(onBack: () -> Unit) {
       Column(modifier = Modifier.widthIn(max = 520.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         OfficialJyLogoBadge(size = 84.dp)
         Spacer(modifier = Modifier.height(16.dp))
+
         Card(
           shape = RoundedCornerShape(20.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          modifier = Modifier.fillMaxWidth().testTag("owner_password_recovery_card"),
+        ) {
+          Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              "Owner Administrator Password Recovery",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              "Restricted to verified owner ${JyCatalogDefaults.OWNER_ADMIN_EMAIL} (UID ${JyCatalogDefaults.SINGLE_ADMIN_UID}). Resetting the password requires owner Google account verification or a valid server recovery key.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+              value = newPassword,
+              onValueChange = {
+                newPassword = it
+                errorMessage = null
+              },
+              label = { Text("New Administrator Password") },
+              leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+              trailingIcon = {
+                IconButton(onClick = { showPasswords = !showPasswords }) {
+                  Icon(
+                    imageVector =
+                      if (showPasswords) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (showPasswords) "Hide password" else "Show password",
+                  )
+                }
+              },
+              singleLine = true,
+              enabled = !isBusy,
+              visualTransformation =
+                if (showPasswords) VisualTransformation.None else PasswordVisualTransformation(),
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+              modifier = Modifier.fillMaxWidth().testTag("admin_recovery_new_password_input"),
+            )
+
+            OutlinedTextField(
+              value = confirmPassword,
+              onValueChange = {
+                confirmPassword = it
+                errorMessage = null
+              },
+              label = { Text("Confirm New Password") },
+              leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+              singleLine = true,
+              enabled = !isBusy,
+              visualTransformation =
+                if (showPasswords) VisualTransformation.None else PasswordVisualTransformation(),
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+              modifier = Modifier.fillMaxWidth().testTag("admin_recovery_confirm_password_input"),
+            )
+
+            OutlinedTextField(
+              value = recoveryKey,
+              onValueChange = {
+                recoveryKey = it
+                errorMessage = null
+              },
+              label = { Text("Recovery Key (Optional if using Owner Google Verification)") },
+              singleLine = true,
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().testTag("admin_recovery_key_input"),
+            )
+
+            Button(
+              onClick = {
+                errorMessage = null
+                statusMessage = null
+                generatedRecoveryKey = null
+                if (!validatePasswordsLocally()) return@Button
+                isBusy = true
+                scope.launch {
+                  val tokenRes =
+                    GoogleAuthHelper.obtainOwnerGoogleFirebaseIdToken(
+                      context = context,
+                      credentialManager = credentialManager,
+                    )
+                  tokenRes.fold(
+                    onSuccess = { idToken ->
+                      val recoverRes =
+                        AdminAuthClient.recoverAdminPassword(
+                          newPassword = newPassword,
+                          ownerFirebaseIdToken = idToken,
+                          recoveryKey = recoveryKey,
+                        )
+                      isBusy = false
+                      recoverRes.fold(
+                        onSuccess = { msg ->
+                          newPassword = ""
+                          confirmPassword = ""
+                          recoveryKey = ""
+                          statusMessage = msg
+                        },
+                        onFailure = { err ->
+                          errorMessage = err.localizedMessage ?: "Password reset failed."
+                        },
+                      )
+                    },
+                    onFailure = { err ->
+                      isBusy = false
+                      errorMessage =
+                        err.localizedMessage
+                          ?: "Owner Google verification failed (${JyCatalogDefaults.OWNER_ADMIN_EMAIL})."
+                    },
+                  )
+                }
+              },
+              enabled = !isBusy,
+              modifier =
+                Modifier.fillMaxWidth().height(50.dp).testTag("admin_recovery_google_submit_button"),
+            ) {
+              Text("Verify Owner Google & Reset Password")
+            }
+
+            if (recoveryKey.isNotBlank()) {
+              OutlinedButton(
+                onClick = {
+                  errorMessage = null
+                  statusMessage = null
+                  if (!validatePasswordsLocally()) return@OutlinedButton
+                  isBusy = true
+                  scope.launch {
+                    val res =
+                      AdminAuthClient.recoverAdminPassword(
+                        newPassword = newPassword,
+                        recoveryKey = recoveryKey,
+                      )
+                    isBusy = false
+                    res.fold(
+                      onSuccess = { msg ->
+                        newPassword = ""
+                        confirmPassword = ""
+                        recoveryKey = ""
+                        statusMessage = msg
+                      },
+                      onFailure = { err ->
+                        errorMessage = err.localizedMessage ?: "Invalid recovery key."
+                      },
+                    )
+                  }
+                },
+                enabled = !isBusy,
+                modifier =
+                  Modifier.fillMaxWidth().height(48.dp).testTag("admin_recovery_key_submit_button"),
+              ) {
+                Text("Reset Password with Recovery Key")
+              }
+            }
+
+            OutlinedButton(
+              onClick = {
+                errorMessage = null
+                statusMessage = null
+                generatedRecoveryKey = null
+                if (!validatePasswordsLocally()) return@OutlinedButton
+                isBusy = true
+                scope.launch {
+                  val tokenRes =
+                    GoogleAuthHelper.obtainOwnerGoogleFirebaseIdToken(
+                      context = context,
+                      credentialManager = credentialManager,
+                    )
+                  tokenRes.fold(
+                    onSuccess = { idToken ->
+                      val setupRes =
+                        AdminAuthClient.setupInitialAdminPassword(
+                          ownerFirebaseIdToken = idToken,
+                          newPassword = newPassword,
+                        )
+                      isBusy = false
+                      setupRes.fold(
+                        onSuccess = { key ->
+                          newPassword = ""
+                          confirmPassword = ""
+                          generatedRecoveryKey = key
+                          statusMessage =
+                            "Initial password configured for username '${JyCatalogDefaults.ADMIN_USERNAME}'. Save your recovery key securely."
+                        },
+                        onFailure = { err ->
+                          errorMessage = err.localizedMessage ?: "Initial setup unavailable."
+                        },
+                      )
+                    },
+                    onFailure = { err ->
+                      isBusy = false
+                      errorMessage = err.localizedMessage ?: "Owner Google verification failed."
+                    },
+                  )
+                }
+              },
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().testTag("admin_initial_setup_button"),
+            ) {
+              Text("First-Time Owner Password Setup (Unprovisioned Only)")
+            }
+
+            if (statusMessage != null) {
+              Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("admin_recovery_success_banner"),
+              ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(
+                    text = statusMessage!!,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                  if (!generatedRecoveryKey.isNullOrBlank()) {
+                    Text(
+                      text = "One-Time Recovery Key: $generatedRecoveryKey",
+                      color = MaterialTheme.colorScheme.onPrimaryContainer,
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+              }
+            }
+
+            if (errorMessage != null) {
+              Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("admin_recovery_error_banner"),
+              ) {
+                Text(
+                  text = errorMessage!!,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  style = MaterialTheme.typography.bodySmall,
+                  modifier = Modifier.padding(12.dp),
+                )
+              }
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Card(
+          shape = RoundedCornerShape(20.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(modifier = Modifier.padding(20.dp)) {
@@ -655,28 +1011,6 @@ fun AccountRecoveryScreen(onBack: () -> Unit) {
             ) {
               Text("Open Google Account Recovery")
             }
-          }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Card(
-          shape = RoundedCornerShape(20.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-              "Owner Administrator Access",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-              "Administrator privileges are restricted exclusively to the owner Google account (${JyCatalogDefaults.OWNER_ADMIN_EMAIL}) with server-assigned Firebase custom claims (`jySingleAdmin: true`, `role: \"admin\"`). If you lose access to your Google account, use Google Account Recovery above; if claims are missing after sign-in, run the server-side Admin SDK script (`admin-auth-server/provision-firebase-admin.js`).",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
           }
         }
 

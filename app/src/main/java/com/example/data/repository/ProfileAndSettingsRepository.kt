@@ -9,6 +9,7 @@ import com.example.data.model.InstitutionSettings
 import com.example.data.model.InstructorRole
 import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.UserProfile
+import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.firebase.Firebase
@@ -27,13 +28,16 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
+class ProfileAndSettingsRepository(
+  private val db: FirebaseFirestore,
+) {
   constructor(
     context: Context
   ) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    db =
+      FirebaseFirestore.getInstance(
+        context.applicationContext.getString(R.string.firestore_database_id)
+      ),
   )
 
   private val auth = Firebase.auth
@@ -41,6 +45,9 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
   private fun requireUserId(): String =
     auth.currentUser?.uid
       ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+
+  private suspend fun requireAdminAccess(): Result<String> =
+    AdminAuthClient.verifyCurrentAdminAccess(auth)
 
   private fun normalizeInstitutionSettings(raw: InstitutionSettings): InstitutionSettings {
     val isLegacyAccount =
@@ -147,30 +154,8 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
       }
 
   suspend fun isUidAdmin(uid: String): Boolean {
-    return try {
-      val currentUser = auth.currentUser ?: return false
-      if (
-        uid != JyCatalogDefaults.SINGLE_ADMIN_UID ||
-          currentUser.uid != JyCatalogDefaults.SINGLE_ADMIN_UID ||
-          !JyCatalogDefaults.isOwnerAdminIdentity(
-            uid = currentUser.uid,
-            email = currentUser.email,
-            emailVerified = currentUser.isEmailVerified,
-          )
-      ) {
-        return false
-      }
-      val tokenResult =
-        runCatching { currentUser.getIdToken(true).await() }
-          .getOrElse { currentUser.getIdToken(false).await() }
-      val claims = tokenResult.claims
-      val hasSingleAdminClaim = claims["jySingleAdmin"] == true
-      val hasAdminRoleClaim = claims["role"] == "admin"
-      val signInProvider = tokenResult.signInProvider
-      hasSingleAdminClaim && hasAdminRoleClaim && signInProvider == "google.com"
-    } catch (_: Exception) {
-      false
-    }
+    if (uid != JyCatalogDefaults.SINGLE_ADMIN_UID) return false
+    return requireAdminAccess().isSuccess
   }
 
   suspend fun isUidInstructor(uid: String): Boolean {
@@ -196,7 +181,7 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeAllUsersAdmin(): Flow<List<UserProfile>> = flow {
-    requireUserId()
+    requireAdminAccess().getOrThrow()
     emitAll(
       db.collection("users")
         .snapshots()
@@ -216,7 +201,7 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeActivityLogsAdmin(): Flow<List<ActivityLog>> = flow {
-    requireUserId()
+    requireAdminAccess().getOrThrow()
     emitAll(
       db.collection("activity_logs")
         .snapshots()
@@ -254,7 +239,7 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeInstructorsAdmin(): Flow<List<InstructorRole>> = flow {
-    requireUserId()
+    requireAdminAccess().getOrThrow()
     emitAll(
       db.collection("instructors")
         .snapshots()
@@ -432,7 +417,8 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     fullName: String,
     email: String,
   ) {
-    if (!JyCatalogDefaults.isOwnerAdminIdentity(uid, email)) return
+    if (!JyCatalogDefaults.isPinnedAdminCustomTokenIdentity(uid, email)) return
+    if (requireAdminAccess().isFailure) return
     val dirRef = db.collection("directory").document(uid)
     try {
       if (!dirRef.get().await().exists()) {
@@ -461,7 +447,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     profile: UserProfile,
     actorName: String,
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val actorUid = adminCheck.getOrThrow()
     val uid = profile.userId
     val userRef = db.collection("users").document(uid)
     val dirRef = db.collection("directory").document(uid)
@@ -532,7 +522,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     approvalStatus: String,
     actorName: String,
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val actorUid = adminCheck.getOrThrow()
     val docRef = db.collection("users").document(targetUid)
     val notifRef = db.collection("notifications").document()
     val logRef = db.collection("activity_logs").document()
@@ -589,7 +583,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     statusOverride: String?,
     actorName: String,
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val actorUid = adminCheck.getOrThrow()
     val docRef = db.collection("users").document(targetUid)
     val logRef = db.collection("activity_logs").document()
     return try {
@@ -631,7 +629,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     studentName: String = "",
     actorName: String = "Administrator",
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val actorUid = adminCheck.getOrThrow()
     val docRef = db.collection("users").document(targetUid)
     return try {
       val batch = db.batch()
@@ -669,7 +671,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     studentName: String = "",
     actorName: String = "Administrator",
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val actorUid = adminCheck.getOrThrow()
     val userRef = db.collection("users").document(targetUid)
     val dirRef = db.collection("directory").document(targetUid)
     return try {
@@ -707,7 +713,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     assignedCourseIds: List<String> = emptyList(),
     actorName: String = "Administrator",
   ): Result<Unit> {
-    val actorUid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val actorUid = adminCheck.getOrThrow()
     if (role == "admin") {
       return Result.failure(
         SecurityException("Single-administrator policy: creating additional administrator accounts is disabled.")
@@ -716,7 +726,7 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     if (role !in listOf("student", "instructor")) {
       return Result.failure(IllegalArgumentException("Unsupported role: $role"))
     }
-    if (JyCatalogDefaults.isOwnerAdminIdentity(targetUid, email)) {
+    if (targetUid == JyCatalogDefaults.SINGLE_ADMIN_UID || JyCatalogDefaults.isOwnerAdminIdentity(targetUid, email)) {
       return Result.failure(SecurityException("Cannot reassign the owner administrator role."))
     }
     val userRef = db.collection("users").document(targetUid)
@@ -860,7 +870,7 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
     targetId: String,
     details: String,
   ) {
-    val actorUid = auth.currentUser?.uid ?: return
+    val actorUid = requireAdminAccess().getOrNull() ?: return
     try {
       db.collection("activity_logs")
         .document()
@@ -902,7 +912,10 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun saveInstitutionSettings(settings: InstitutionSettings): Result<Unit> {
-    requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
     val docRef = db.collection("settings").document("institution")
     return try {
       val payload =
@@ -975,7 +988,11 @@ class ProfileAndSettingsRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun seedInitialInstitutionIfNeeded(): Result<Unit> {
-    val uid = requireUserId()
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) {
+      return Result.failure(adminCheck.exceptionOrNull()!!)
+    }
+    val uid = adminCheck.getOrThrow()
     return try {
       val settingsRef = db.collection("settings").document("institution")
       val settingsSnap = settingsRef.get().await()

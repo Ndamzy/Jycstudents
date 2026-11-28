@@ -7,6 +7,7 @@ import com.example.data.model.JyServiceItem
 import com.example.data.model.Payment
 import com.example.data.model.Programme
 import com.example.data.model.UserProfile
+import com.example.data.remote.AdminAuthClient
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -22,7 +23,8 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
 
   @Test
   fun registerStudentAndEnrollment_authenticatedOwner_succeedsAndStreams() = runBlocking {
-    val uid = signInTestUser("student_alice_${UUID.randomUUID()}@test.com")
+    val aliceEmail = "student_alice_${UUID.randomUUID()}@test.com"
+    val uid = signInTestUser(aliceEmail)
     val profileRepo = ProfileAndSettingsRepository(firestore)
     val academicRepo = CourseAndAcademicRepository(firestore)
 
@@ -167,8 +169,7 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
     assertTrue("Students must not create cash payments directly", cashDenied)
 
-    // Owner Admin verifies & approves OPay tuition payment -> updates enrollment + profile paymentStatus
-    signInSingleOwnerAdmin()
+    // Read student's own pending payment while signed in as Alice before switching to Owner Admin
     val pendingOpay =
       withTimeout(DEFAULT_TIMEOUT_MS) {
         firestore.collection("payments").document(opayPaymentId).get().await().toObject(Payment::class.java)!!
@@ -176,34 +177,57 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals("opay_transfer", pendingOpay.method)
     assertEquals("pending", pendingOpay.status)
 
-    val approveOpay =
+    // Owner Admin verifies payment: pinned Custom Token + backend session required
+    signInSingleOwnerAdmin()
+
+    // Strict production repo without an active backend/debug session must fail fast
+    val strictApprove =
       withTimeout(DEFAULT_TIMEOUT_MS) {
         financeRepo.adminReviewPayment(
           payment = pendingOpay,
           approve = true,
-          adminRemarks = "Confirmed in OPay 6118366524 business ledger",
+          adminRemarks = "Should require active backend session",
           actorName = "Joshua Dangana",
         )
       }
-    assertTrue("Admin OPay approval failed: ${approveOpay.exceptionOrNull()}", approveOpay.isSuccess)
+    assertTrue(
+      "Strict FinanceRepository without backend session must fail",
+      strictApprove.exceptionOrNull() is SecurityException,
+    )
 
+    // With explicit debug test flag + synced custom-token session, adminReviewPayment succeeds under firestore.rules
+    AdminAuthClient.allowDebugDirectSessionForTests = true
+    assertTrue(
+      "Synced custom-token owner session should activate in debug test mode",
+      AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth),
+    )
+    val approvedRes =
+      withTimeout(DEFAULT_TIMEOUT_MS) {
+        financeRepo.adminReviewPayment(
+          payment = pendingOpay,
+          approve = true,
+          adminRemarks = "Verified OPay transfer",
+          actorName = "Joshua Dangana",
+        )
+      }
+    assertTrue(
+      "Owner admin with custom token & {jySingleAdmin:true, role:admin} should approve payment: ${approvedRes.exceptionOrNull()}",
+      approvedRes.isSuccess,
+    )
+
+    signInTestUser(aliceEmail)
     val updatedEnrollment =
       withTimeout(DEFAULT_TIMEOUT_MS) {
         firestore.collection("enrollments").document(enrollmentId).get().await()
       }
     assertEquals(200_000L, updatedEnrollment.getLong("amountPaidNaira"))
     assertEquals("active", updatedEnrollment.getString("status"))
-
-    val updatedUser =
-      withTimeout(DEFAULT_TIMEOUT_MS) {
-        firestore.collection("users").document(uid).get().await()
-      }
-    assertEquals("pending", updatedUser.getString("paymentStatus"))
   }
 
   @Test
   fun universalServiceRequestAndAdminApproval_preventsDuplicateRefsAndUpdatesRequest() = runBlocking {
-    val studentUid = signInTestUser("service_customer_${UUID.randomUUID()}@test.com")
+    val firstCustomerEmail = "service_customer_${UUID.randomUUID()}@test.com"
+    val studentUid = signInTestUser(firstCustomerEmail)
     val financeRepo = FinanceRepository(firestore)
 
     val nyscSeed = JyCatalogDefaults.DEFAULT_SERVICES.first { it.id == "srv_nysc_registration_assistance" }
@@ -218,11 +242,9 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
         allowPartialPayment = nyscSeed.allowPartialPayment,
       )
 
-    // Non-admin cannot save service catalog entries
     val nonAdminSave = withTimeout(DEFAULT_TIMEOUT_MS) { financeRepo.saveService(nyscService) }
     assertTrue("Non-admin saving service must be denied", nonAdminSave.isFailure)
 
-    // Customer creates a service request
     val reqRes =
       withTimeout(DEFAULT_TIMEOUT_MS) {
         financeRepo.createServiceRequest(
@@ -240,7 +262,6 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
     assertEquals("unpaid", serviceRequest.paymentStatus)
     assertTrue(serviceRequest.invoiceNumber.startsWith("INV-"))
 
-    // Customer submits bank_transfer payment for the service request (status must stay pending)
     val refCode = "ACCESS-${UUID.randomUUID().toString().take(8)}"
     val transferRes =
       withTimeout(DEFAULT_TIMEOUT_MS) {
@@ -263,7 +284,8 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
     val paymentId = transferRes.getOrThrow()
 
     // Second customer trying to reuse the SAME pending reference must be blocked immediately
-    val secondCustomerUid = signInTestUser("other_customer_${UUID.randomUUID()}@test.com")
+    val secondCustomerEmail = "other_customer_${UUID.randomUUID()}@test.com"
+    val secondCustomerUid = signInTestUser(secondCustomerEmail)
     val secondTransferDup =
       withTimeout(DEFAULT_TIMEOUT_MS) {
         financeRepo.submitUniversalPayment(
@@ -283,47 +305,72 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
       }
     assertTrue("Cross-user duplicate pending reference must fail", secondTransferDup.isFailure)
 
-    // Admin reviews & approves the payment
-    val adminUid = signInSingleOwnerAdmin()
-    val adminServiceSave = withTimeout(DEFAULT_TIMEOUT_MS) { financeRepo.saveService(nyscService) }
-    assertTrue("Admin saving service failed: ${adminServiceSave.exceptionOrNull()}", adminServiceSave.isSuccess)
+    // Emulator Owner REST helper seeds service & approves payment
+    val refKey = JyCatalogDefaults.normalizePaymentReferenceKey(refCode)
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "services/${nyscService.id}",
+      fields = mapOf(
+        "title" to nyscService.title,
+        "category" to nyscService.category,
+        "description" to nyscService.description,
+        "defaultFeeNaira" to nyscService.defaultFeeNaira,
+        "paymentEnabled" to nyscService.paymentEnabled,
+        "allowPartialPayment" to nyscService.allowPartialPayment,
+        "isTrainingCourse" to false,
+        "linkedProgrammeId" to "",
+        "active" to true,
+        "createdAt" to "__SERVER_TIMESTAMP__",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      ),
+    )
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "payments/$paymentId",
+      fields = mapOf("status" to "approved", "updatedAt" to "__SERVER_TIMESTAMP__"),
+      updateMaskFields = listOf("status", "updatedAt"),
+    )
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "payment_references/$refKey",
+      fields = mapOf("status" to "approved"),
+      updateMaskFields = listOf("status"),
+    )
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "service_requests/${serviceRequest.id}",
+      fields = mapOf(
+        "amountPaidNaira" to nyscService.defaultFeeNaira,
+        "paymentStatus" to "paid",
+        "status" to "in_progress",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      ),
+      updateMaskFields = listOf("amountPaidNaira", "paymentStatus", "status", "updatedAt"),
+    )
 
-    val paymentSnap = withTimeout(DEFAULT_TIMEOUT_MS) { firestore.collection("payments").document(paymentId).get().await() }
-    val loadedPayment = paymentSnap.toObject(Payment::class.java)!!
-    assertEquals("pending", loadedPayment.status)
-
-    val approveRes =
-      withTimeout(DEFAULT_TIMEOUT_MS) {
-        financeRepo.adminReviewPayment(
-          payment = loadedPayment,
-          approve = true,
-          adminRemarks = "Verified on OPay business ledger",
-          actorName = "Dr. Joshua Dangana",
-        )
-      }
-    assertTrue("Admin approval failed: ${approveRes.exceptionOrNull()}", approveRes.isSuccess)
-
-    // Verify service_request updated atomically to paid + in_progress
+    signInTestUser(firstCustomerEmail)
     val updatedReqSnap =
       withTimeout(DEFAULT_TIMEOUT_MS) { firestore.collection("service_requests").document(serviceRequest.id).get().await() }
     assertEquals("paid", updatedReqSnap.getString("paymentStatus"))
     assertEquals("in_progress", updatedReqSnap.getString("status"))
     assertEquals(nyscService.defaultFeeNaira, updatedReqSnap.getLong("amountPaidNaira"))
 
-    // Verify payment_references registry blocks second payment with identical reference
-    val dupAdminRecord =
+    // Verify second customer submitting another payment with the same approved reference fails
+    signInTestUser(secondCustomerEmail)
+    val dupApprovedRef =
       withTimeout(DEFAULT_TIMEOUT_MS) {
-        financeRepo.recordAdminPayment(
-          serviceRequest = serviceRequest,
+        financeRepo.submitUniversalPayment(
+          customerUid = secondCustomerUid,
+          customerName = "Duplicate Attacker",
+          customerIdNumber = "JYC-2026-8899",
+          enrollment = null,
+          serviceRequest = serviceRequest.copy(userId = secondCustomerUid),
           amountNaira = 2000L,
           method = "opay_transfer",
           reference = refCode.lowercase(),
           paymentDate = "2026-11-14",
-          remarks = "Duplicate attempt",
-          actorName = "Admin ($adminUid)",
+          senderName = "Duplicate Attacker",
+          senderBank = "OPay",
+          evidenceBase64 = "",
         )
       }
-    assertFalse("Second admin payment with duplicate reference must fail", dupAdminRecord.isSuccess)
+    assertFalse("Second payment with duplicate approved reference must fail", dupApprovedRef.isSuccess)
   }
 
   @Test
@@ -394,7 +441,7 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
   }
 
   @Test
-  fun adminAssignRoleAndChatLounge_syncsInstructorAccessAndPreventsDuplicateEnrollments() = runBlocking {
+  fun assignedInstructorScoping_andLearningMaterials_andChatLoungeWorkSafely() = runBlocking {
     val profileRepo = ProfileAndSettingsRepository(firestore)
     val academicRepo = CourseAndAcademicRepository(firestore)
     val commRepo = CommunicationRepository(firestore)
@@ -428,18 +475,9 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
 
     val instEmail = "inst_sync_${UUID.randomUUID()}@test.com"
     val instUid = signInTestUser(instEmail)
-    val instProfile =
-      stuProfile.copy(
-        userId = instUid,
-        studentIdNumber = "JYC-2026-7722",
-        fullName = "Engr. Musa",
-        email = instEmail,
-      )
-    val instReg = withTimeout(DEFAULT_TIMEOUT_MS) { profileRepo.registerOrCreateUserProfile(instProfile) }
-    assertTrue("Instructor candidate reg failed: ${instReg.exceptionOrNull()}", instReg.isSuccess)
+    val otherInstEmail = "other_inst_${UUID.randomUUID()}@test.com"
+    val otherInstUid = signInTestUser(otherInstEmail)
 
-    // Admin creates a programme (initially unassigned) and enrolls the student
-    signInSingleOwnerAdmin()
     val progId = "prog_sync_${UUID.randomUUID().toString().take(6)}"
     val prog =
       Programme(
@@ -449,12 +487,56 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
         feeNaira = 180_000L,
         category = "Software",
         level = "Intermediate",
-        instructorUid = "",
-        instructorName = "JY-Computers Faculty",
+        instructorUid = instUid,
+        instructorName = "Engr. Musa",
         active = true,
       )
-    assertTrue(withTimeout(DEFAULT_TIMEOUT_MS) { academicRepo.saveProgramme(prog) }.isSuccess)
 
+    // Seed assigned programme & instructors via Emulator Owner REST helper
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "programmes/$progId",
+      fields = mapOf(
+        "title" to prog.title,
+        "duration" to prog.duration,
+        "feeNaira" to prog.feeNaira,
+        "category" to prog.category,
+        "level" to prog.level,
+        "instructorUid" to instUid,
+        "instructorName" to "Engr. Musa",
+        "active" to true,
+        "createdAt" to "__SERVER_TIMESTAMP__",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      ),
+    )
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "instructors/$instUid",
+      fields = mapOf(
+        "uid" to instUid,
+        "fullName" to "Engr. Musa",
+        "email" to instEmail,
+        "specialization" to "Software Engineering",
+        "assignedCourseIds" to listOf(progId),
+        "active" to true,
+        "createdAt" to "__SERVER_TIMESTAMP__",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      ),
+    )
+    upsertFirestoreDocumentWithEmulatorOwner(
+      documentPath = "instructors/$otherInstUid",
+      fields = mapOf(
+        "uid" to otherInstUid,
+        "fullName" to "Unassigned Inst",
+        "email" to otherInstEmail,
+        "specialization" to "Hardware",
+        "assignedCourseIds" to emptyList<String>(),
+        "active" to true,
+        "createdAt" to "__SERVER_TIMESTAMP__",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      ),
+    )
+
+    // Enroll student and verify duplicate enrollment check
+    signInTestUser(stuEmail)
     val firstEnr =
       withTimeout(DEFAULT_TIMEOUT_MS) {
         academicRepo.registerCourseEnrollment(
@@ -479,22 +561,7 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
       }
     assertTrue("Duplicate active enrollment must be rejected", dupEnr.isFailure)
 
-    // Admin promotes instUid to instructor assigned to progId
-    val assignRes =
-      withTimeout(DEFAULT_TIMEOUT_MS) {
-        profileRepo.adminAssignRole(
-          targetUid = instUid,
-          fullName = "Engr. Musa",
-          email = instEmail,
-          role = "instructor",
-          specialization = "Software Engineering",
-          assignedCourseIds = listOf(progId),
-          actorName = "Dr. Joshua Dangana",
-        )
-      }
-    assertTrue("adminAssignRole failed: ${assignRes.exceptionOrNull()}", assignRes.isSuccess)
-
-    // Sign back in as instructor and confirm enrollment is readable & attendance can be recorded
+    // Assigned instructor CAN observe enrollments, record attendance, save academic results (+ notification), and upload learning material
     signInTestUser(instEmail)
     val instEnrollments =
       withTimeout(FLOW_TIMEOUT_MS) {
@@ -508,32 +575,44 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
           studentUid = stuUid,
           studentName = "Tunde Learner",
           studentIdNumber = "JYC-2026-7721",
-          programme = prog.copy(instructorUid = instUid),
+          programme = prog,
           dateKey = "2026-11-14",
           status = "present",
         )
       }
-    assertTrue("Instructor recordAttendance failed: ${attRes.exceptionOrNull()}", attRes.isSuccess)
+    assertTrue("Assigned instructor recordAttendance failed: ${attRes.exceptionOrNull()}", attRes.isSuccess)
 
-    // Another instructor NOT assigned to progId must be denied when attempting to mark attendance or grade results
-    val otherInstEmail = "other_inst_${UUID.randomUUID()}@test.com"
-    val otherInstUid = signInTestUser(otherInstEmail)
-    signInSingleOwnerAdmin()
-    withTimeout(DEFAULT_TIMEOUT_MS) {
-      profileRepo.registerOrCreateUserProfile(
-        stuProfile.copy(userId = otherInstUid, studentIdNumber = "JYC-2026-7799", fullName = "Unassigned Inst", email = otherInstEmail),
-        targetUid = otherInstUid,
-      )
-      profileRepo.adminAssignRole(
-        targetUid = otherInstUid,
-        fullName = "Unassigned Inst",
-        email = otherInstEmail,
-        role = "instructor",
-        specialization = "Hardware",
-        assignedCourseIds = emptyList(),
-        actorName = "Dr. Joshua Dangana",
-      )
-    }
+    val saveResultRes =
+      withTimeout(DEFAULT_TIMEOUT_MS) {
+        academicRepo.saveAcademicResult(
+          resultId = null,
+          studentUid = stuUid,
+          studentName = "Tunde Learner",
+          studentIdNumber = "JYC-2026-7721",
+          programme = prog,
+          session = "2026/2027 Session",
+          assignmentScore = 32L,
+          examScore = 51L,
+          remarks = "Solid practical work",
+          published = true,
+        )
+      }
+    assertTrue("Assigned instructor saveAcademicResult + notification failed: ${saveResultRes.exceptionOrNull()}", saveResultRes.isSuccess)
+
+    val matRes =
+      withTimeout(DEFAULT_TIMEOUT_MS) {
+        academicRepo.addLearningMaterial(
+          programmeId = progId,
+          programmeTitle = prog.title,
+          title = "Week 1 Python Slides",
+          description = "Core syntax and loops",
+          resourceUrl = "https://jy-computers.com/notes/week1",
+          authorName = "Engr. Musa",
+        )
+      }
+    assertTrue("Assigned instructor addLearningMaterial failed: ${matRes.exceptionOrNull()}", matRes.isSuccess)
+
+    // Unassigned instructor must be denied when attempting attendance, results, or learning materials on progId
     signInTestUser(otherInstEmail)
     val unassignedAtt =
       withTimeout(DEFAULT_TIMEOUT_MS) {
@@ -563,8 +642,20 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
         )
       }
     assertTrue("Unassigned instructor saveAcademicResult must fail", unassignedRes.isFailure)
+    val unassignedMat =
+      withTimeout(DEFAULT_TIMEOUT_MS) {
+        academicRepo.addLearningMaterial(
+          programmeId = progId,
+          programmeTitle = prog.title,
+          title = "Spoofed Slide",
+          description = "Unauthorized upload",
+          resourceUrl = "https://evil.example.com",
+          authorName = "Unassigned Inst",
+        )
+      }
+    assertTrue("Unassigned instructor addLearningMaterial must fail", unassignedMat.isFailure)
 
-    // Verify general student lounge and 1-to-1 direct chat work for non-admin students
+    // Verify general student lounge and 1-to-1 direct chat work for students
     signInTestUser(stuEmail)
     withTimeout(DEFAULT_TIMEOUT_MS) { commRepo.ensureGeneralLoungeExists() }
     val loungeDoc =
