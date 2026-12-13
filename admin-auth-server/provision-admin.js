@@ -4,8 +4,8 @@
 /**
  * Private Owner Administrator Credential Provisioning Script for JY-COMPUTERS.
  *
- * Generates strong salted scrypt hashes for:
- *   - ADMIN_USERNAME (defaults to 'jyadmin')
+ * Generates strong salted scrypt hashes bound exclusively to owner phone +2347031677024 (`07031677024`):
+ *   - ADMIN_PHONE_NUMBER (+2347031677024)
  *   - ADMIN_PASSWORD_HASH
  *   - ADMIN_RECOVERY_KEY_HASH
  *   - ADMIN_SESSION_SECRET
@@ -25,7 +25,9 @@ const {
   SINGLE_ADMIN_UID,
   OWNER_ADMIN_EMAIL,
   EXPECTED_PROJECT_ID,
-  DEFAULT_ADMIN_USERNAME,
+  OWNER_ADMIN_PHONE_LOCAL,
+  OWNER_ADMIN_PHONE_E164,
+  isOwnerAdminPhone,
 } = require("./crypto-utils");
 const { DEFAULT_FIRESTORE_DATABASE_ID } = require("./audit-logger");
 const {
@@ -66,14 +68,14 @@ async function main() {
   });
 
   try {
-    const rawUsername = await new Promise((resolve) => {
-      rl.question(`Enter Owner Admin Username [default: ${DEFAULT_ADMIN_USERNAME}]: `, (ans) =>
+    const rawPhone = await new Promise((resolve) => {
+      rl.question(`Confirm Owner Admin Phone [default: ${OWNER_ADMIN_PHONE_LOCAL}]: `, (ans) =>
         resolve(ans.trim())
       );
     });
-    const username = rawUsername || DEFAULT_ADMIN_USERNAME;
-    if (username.length < 5) {
-      console.error("Error: Admin username must be at least 5 characters.");
+    const phoneInput = rawPhone || OWNER_ADMIN_PHONE_LOCAL;
+    if (!isOwnerAdminPhone(phoneInput)) {
+      console.error(`Error: Only exclusive owner phone ${OWNER_ADMIN_PHONE_LOCAL} (${OWNER_ADMIN_PHONE_E164}) is permitted.`);
       process.exitCode = 1;
       return;
     }
@@ -129,7 +131,7 @@ async function main() {
         });
       }
       await store.setAdminCredentials({
-        username,
+        phoneNumber: OWNER_ADMIN_PHONE_E164,
         uid: SINGLE_ADMIN_UID,
         ownerEmail: OWNER_ADMIN_EMAIL,
         passwordHash,
@@ -143,7 +145,7 @@ async function main() {
 
     console.log("\n=== JY-COMPUTERS SINGLE-ADMINISTRATOR SERVER SECRETS ===");
     console.log(`SINGLE_ADMIN_UID=${SINGLE_ADMIN_UID}`);
-    console.log(`ADMIN_USERNAME=${username}`);
+    console.log(`ADMIN_PHONE_NUMBER=${OWNER_ADMIN_PHONE_E164}`);
     console.log(`ADMIN_PASSWORD_HASH=${passwordHash}`);
     console.log(`ADMIN_RECOVERY_KEY_HASH=${recoveryKeyHash}`);
     console.log(`ADMIN_SESSION_SECRET=${sessionSecret}`);

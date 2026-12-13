@@ -351,14 +351,17 @@ fun OfficialContactCard(
   val whatsappPhone = settings.whatsappNumber.ifBlank { JyCatalogDefaults.OFFICIAL_PRIMARY_PHONE }
   val email = settings.email.ifBlank { JyCatalogDefaults.OFFICIAL_EMAIL }
   val website = settings.website.ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE }
-  val address = settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_ADDRESS }
+  val headOfficeAddress =
+    settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS }
+  val branchOfficeAddress =
+    settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
   val slogan = settings.slogan.ifBlank { JyCatalogDefaults.OFFICIAL_SLOGAN }
 
   Card(
     shape = RoundedCornerShape(18.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-    modifier = modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth().testTag("official_contact_card"),
   ) {
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -381,10 +384,73 @@ fun OfficialContactCard(
 
       HorizontalDivider()
 
-      Row(verticalAlignment = Alignment.Top) {
-        Icon(Icons.Filled.LocationOn, contentDescription = "Address", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(address, style = MaterialTheme.typography.bodySmall)
+      Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Surface(
+          color = JyIceBlue.copy(alpha = 0.55f),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().testTag("contact_head_office_block"),
+        ) {
+          Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              Icons.Filled.LocationOn,
+              contentDescription = "Head Office Location",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_LABEL,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                headOfficeAddress,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+        }
+
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().testTag("contact_branch_office_block"),
+        ) {
+          Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              Icons.Filled.LocationOn,
+              contentDescription = "Branch Office Location",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_LABEL,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                branchOfficeAddress,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+        }
       }
 
       Text(
@@ -460,13 +526,16 @@ fun JyBusinessFooter(
   val whatsappPhone = settings.whatsappNumber.ifBlank { JyCatalogDefaults.OFFICIAL_PRIMARY_PHONE }
   val email = settings.email.ifBlank { JyCatalogDefaults.OFFICIAL_EMAIL }
   val website = settings.website.ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE }
-  val address = settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_ADDRESS }
+  val headOfficeAddress =
+    settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS }
+  val branchOfficeAddress =
+    settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
   val slogan = settings.slogan.ifBlank { JyCatalogDefaults.OFFICIAL_SLOGAN }
 
   Card(
     shape = RoundedCornerShape(16.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-    modifier = modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth().testTag("jy_business_footer"),
   ) {
     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Text(
@@ -475,7 +544,16 @@ fun JyBusinessFooter(
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.primary,
       )
-      Text(address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Text(
+        "${JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_LABEL}: $headOfficeAddress",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Text(
+        "${JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_LABEL}: $branchOfficeAddress",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
       Text(
         "Primary: $primaryPhone • Alt: $altPhone • $email • $website",
         style = MaterialTheme.typography.labelSmall,

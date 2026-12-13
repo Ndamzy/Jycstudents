@@ -82,10 +82,12 @@ class ProfileAndSettingsRepository(
     val normWebsite = raw.website.ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE }
     val normAddress =
       if (raw.physicalAddress.isBlank() || raw.physicalAddress.contains("Plot 24, Technology Drive")) {
-        JyCatalogDefaults.OFFICIAL_ADDRESS
+        JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS
       } else {
         raw.physicalAddress
       }
+    val normBranchAddress =
+      raw.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
     val normSlogan = raw.slogan.ifBlank { JyCatalogDefaults.OFFICIAL_SLOGAN }
 
     return raw.copy(
@@ -96,6 +98,7 @@ class ProfileAndSettingsRepository(
       email = normEmail,
       website = normWebsite,
       physicalAddress = normAddress,
+      branchOfficeAddress = normBranchAddress,
       opayBankName =
         if (isLegacyAccount || raw.opayBankName.isBlank()) JyCatalogDefaults.OFFICIAL_OPAY_BANK
         else raw.opayBankName,
@@ -928,7 +931,8 @@ class ProfileAndSettingsRepository(
           "whatsappNumber" to settings.whatsappNumber.trim().ifBlank { JyCatalogDefaults.OFFICIAL_PRIMARY_PHONE },
           "email" to settings.email.trim().ifBlank { JyCatalogDefaults.OFFICIAL_EMAIL },
           "website" to settings.website.trim().ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE },
-          "physicalAddress" to settings.physicalAddress.trim().ifBlank { JyCatalogDefaults.OFFICIAL_ADDRESS },
+          "physicalAddress" to settings.physicalAddress.trim().ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS },
+          "branchOfficeAddress" to settings.branchOfficeAddress.trim().ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS },
           "opayBankName" to settings.opayBankName.trim().ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_BANK },
           "opayAccountName" to settings.opayAccountName.trim().ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NAME },
           "opayAccountNumber" to settings.opayAccountNumber.trim().ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NUMBER },
@@ -1002,6 +1006,7 @@ class ProfileAndSettingsRepository(
       val currentPhone = settingsSnap.getString("contactPhone").orEmpty()
       val currentEmail = settingsSnap.getString("email").orEmpty()
       val currentAlt = settingsSnap.getString("alternativePhone").orEmpty()
+      val currentBranch = settingsSnap.getString("branchOfficeAddress").orEmpty()
       if (
         !settingsSnap.exists() ||
           currentAccNum.isBlank() ||
@@ -1011,7 +1016,8 @@ class ProfileAndSettingsRepository(
           currentAccName.contains("Training Academy", ignoreCase = true) ||
           currentPhone.contains("800 592 6678") ||
           currentEmail == "admissions@jycomputers.edu.ng" ||
-          currentAlt.isBlank()
+          currentAlt.isBlank() ||
+          currentBranch.isBlank()
       ) {
         val current =
           if (settingsSnap.exists()) {

@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
@@ -279,7 +281,69 @@ fun AboutAndContactCard(
   settings: InstitutionSettings,
   onNotify: (String) -> Unit,
 ) {
+  val institutionName = settings.institutionName.ifBlank { "JY-COMPUTERS" }
+  val slogan = settings.slogan.ifBlank { JyCatalogDefaults.OFFICIAL_SLOGAN }
+  val headOfficeAddress =
+    settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS }
+  val branchOfficeAddress =
+    settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
+
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Card(
+      shape = RoundedCornerShape(18.dp),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+      modifier = Modifier.fillMaxWidth().testTag("about_jy_card"),
+    ) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            "About $institutionName",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+        Text(
+          "$institutionName — $slogan",
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          "An ICT training hub, hardware & software solutions center, and digital services provider serving students and clients across FCT Abuja and Nasarawa State.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.Top) {
+          Icon(
+            Icons.Filled.LocationOn,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 2.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_LABEL,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(headOfficeAddress, style = MaterialTheme.typography.bodySmall)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_LABEL,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(branchOfficeAddress, style = MaterialTheme.typography.bodySmall)
+          }
+        }
+      }
+    }
     OfficialContactCard(settings = settings, onNotify = onNotify)
     OfficialOpayBankCard(settings = settings, onCopied = onNotify)
   }
@@ -311,7 +375,12 @@ fun AdminSettingsScreen(
   var whatsapp by remember(settings) { mutableStateOf(settings.whatsappNumber.ifBlank { JyCatalogDefaults.OFFICIAL_PRIMARY_PHONE }) }
   var email by remember(settings) { mutableStateOf(settings.email.ifBlank { JyCatalogDefaults.OFFICIAL_EMAIL }) }
   var website by remember(settings) { mutableStateOf(settings.website.ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE }) }
-  var address by remember(settings) { mutableStateOf(settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_ADDRESS }) }
+  var address by remember(settings) {
+    mutableStateOf(settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS })
+  }
+  var branchAddress by remember(settings) {
+    mutableStateOf(settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS })
+  }
   var opayBank by remember(settings) { mutableStateOf(settings.opayBankName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_BANK }) }
   var opayAccName by remember(settings) { mutableStateOf(settings.opayAccountName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NAME }) }
   var opayAccNum by remember(settings) { mutableStateOf(settings.opayAccountNumber.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NUMBER }) }
@@ -346,10 +415,10 @@ fun AdminSettingsScreen(
           Text("Exclusive Owner Authorization", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         }
         ProfileFieldRow("Authorized Owner", JyCatalogDefaults.OWNER_ADMIN_EMAIL)
-        ProfileFieldRow("Admin Username", JyCatalogDefaults.ADMIN_USERNAME)
+        ProfileFieldRow("Admin Phone", JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL)
         ProfileFieldRow("Pinned UID", JyCatalogDefaults.SINGLE_ADMIN_UID)
         ProfileFieldRow("Required Claims", "jySingleAdmin=true, role=admin")
-        ProfileFieldRow("Sign-In Method", "Backend Credentials + Firebase Custom Token")
+        ProfileFieldRow("Sign-In Method", "Phone OTP / Password + Firebase Custom Token")
       }
     }
 
@@ -362,7 +431,18 @@ fun AdminSettingsScreen(
     OutlinedTextField(value = whatsapp, onValueChange = { whatsapp = it }, label = { Text("WhatsApp Contact Number") }, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Official Email") }, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(value = website, onValueChange = { website = it }, label = { Text("Official Website") }, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Business Address") }, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(
+      value = address,
+      onValueChange = { address = it },
+      label = { Text("Head Office Address – FCT Abuja") },
+      modifier = Modifier.fillMaxWidth().testTag("admin_head_office_address_input"),
+    )
+    OutlinedTextField(
+      value = branchAddress,
+      onValueChange = { branchAddress = it },
+      label = { Text("Branch Office Address – Nasarawa State") },
+      modifier = Modifier.fillMaxWidth().testTag("admin_branch_address_input"),
+    )
     OutlinedTextField(value = session, onValueChange = { session = it }, label = { Text("Active Academic Session") }, modifier = Modifier.fillMaxWidth())
 
     SectionHeader("Central Business Payment Settings")
@@ -425,6 +505,7 @@ fun AdminSettingsScreen(
             email = email,
             website = website,
             physicalAddress = address,
+            branchOfficeAddress = branchAddress,
             opayBankName = opayBank,
             opayAccountName = opayAccName,
             opayAccountNumber = opayAccNum,

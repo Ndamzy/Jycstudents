@@ -17,7 +17,7 @@ const SAFE_DEVICE_STRING_FIELDS = [
 const OWNER_ADMIN_UID = "msUb7EcbUye0HyBqCNMe7FCIKvA3";
 
 const FORBIDDEN_KEY_PATTERN =
-  /^(password|pass|passwd|pwd|secret|token|idtoken|customtoken|sessiontoken|csrftoken|recoverykey|totpsecret|sharedsecretkey|hash|salt|cookie|authorization|username|credential|credentials|apikey)$/i;
+  /^(password|pass|passwd|pwd|secret|token|idtoken|phoneidtoken|customtoken|sessiontoken|csrftoken|recoverykey|totpsecret|sharedsecretkey|hash|salt|cookie|authorization|username|credential|credentials|apikey|phonenumber|phone|otp|smscode|verificationid|verificationcode)$/i;
 
 function sanitizeScalarString(value, maxLen = 120) {
   if (typeof value !== "string") return "";
@@ -87,6 +87,7 @@ function stripSensitiveFieldsDeep(value) {
 function buildAuditDocument({
   eventType,
   outcome,
+  phoneMatched = false,
   usernameMatched = false,
   targetUid = OWNER_ADMIN_UID,
   reason,
@@ -94,11 +95,12 @@ function buildAuditDocument({
   deviceInfo,
   nowMs = Date.now(),
 }) {
+  const identityMatched = Boolean(phoneMatched || usernameMatched);
   const doc = {
     eventType: sanitizeScalarString(String(eventType || "UNKNOWN_EVENT"), 64),
     outcome: sanitizeScalarString(String(outcome || "unknown"), 32),
     targetUid: sanitizeScalarString(String(targetUid || OWNER_ADMIN_UID), 128) || OWNER_ADMIN_UID,
-    usernameMatched: Boolean(usernameMatched),
+    identityMatched,
     reason: sanitizeScalarString(String(reason || ""), 240),
     clientIp: sanitizeScalarString(String(clientIp || "unknown"), 64) || "unknown",
     deviceInfo: stripSensitiveFieldsDeep(deviceInfo || { platform: "unknown" }),

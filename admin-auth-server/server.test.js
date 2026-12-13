@@ -11,7 +11,10 @@ const {
   EXPECTED_PROJECT_ID,
   ADMIN_CLAIM_KEY,
   REQUIRED_ADMIN_ROLE,
-  DEFAULT_ADMIN_USERNAME,
+  OWNER_ADMIN_PHONE_LOCAL,
+  OWNER_ADMIN_PHONE_E164,
+  normalizeNigerianPhone,
+  isOwnerAdminPhone,
   hashSecret,
 } = require("./crypto-utils");
 
@@ -78,7 +81,7 @@ beforeEach(async () => {
 
   sharedStore = createMemoryBackedStore();
   await sharedStore.setAdminCredentials({
-    username: DEFAULT_ADMIN_USERNAME,
+    phoneNumber: OWNER_ADMIN_PHONE_E164,
     uid: OWNER_ADMIN_UID,
     ownerEmail: OWNER_ADMIN_EMAIL,
     passwordHash: hashSecret(TEST_ADMIN_PASSWORD),
@@ -119,6 +122,22 @@ beforeEach(async () => {
     ["valid_custom_admin_token", validCustomAdminDecoded()],
     ["valid_custom_admin_no_email", validCustomAdminDecoded({ email: undefined, email_verified: undefined })],
     ["owner_google_token", validOwnerGoogleDecoded()],
+    [
+      "owner_phone_otp_token",
+      {
+        uid: "phone_temp_uid_owner",
+        phone_number: OWNER_ADMIN_PHONE_E164,
+        firebase: { sign_in_provider: "phone" },
+      },
+    ],
+    [
+      "other_phone_otp_token",
+      {
+        uid: "phone_temp_uid_other",
+        phone_number: "+2348031234567",
+        firebase: { sign_in_provider: "phone" },
+      },
+    ],
     [
       "old_superadmin_google_token",
       {
@@ -206,7 +225,17 @@ afterEach(async () => {
   }
 });
 
-test("TEST 1: POST /admin/login authenticates owner username + password, updates {jySingleAdmin:true, role:'admin'} preserving unrelated claims, and mints Firebase Custom Token + session", async () => {
+test("TEST 1: POST /admin/login authenticates exclusive owner phone (07031677024 / +2347031677024) via scrypt password or Firebase Phone OTP ID token and mints Custom Token for owner UID", async () => {
+  // Normalization checks
+  assert.deepEqual(normalizeNigerianPhone("07031677024"), { local: "07031677024", e164: "+2347031677024" });
+  assert.deepEqual(normalizeNigerianPhone("+234 703-167-7024"), { local: "07031677024", e164: "+2347031677024" });
+  assert.deepEqual(normalizeNigerianPhone("2347031677024"), { local: "07031677024", e164: "+2347031677024" });
+  assert.equal(normalizeNigerianPhone("jyadmin"), null);
+  assert.equal(normalizeNigerianPhone("0703167702"), null);
+  assert.equal(isOwnerAdminPhone("08031234567"), false);
+  assert.equal(isOwnerAdminPhone("+2347031677024"), true);
+
+  // 1A: Local format + password
   const res = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: {
@@ -214,7 +243,7 @@ test("TEST 1: POST /admin/login authenticates owner username + password, updates
       Cookie: "jy_admin_sid=attacker_fixed_session",
     },
     body: JSON.stringify({
-      username: DEFAULT_ADMIN_USERNAME,
+      phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
       password: TEST_ADMIN_PASSWORD,
       deviceInfo: { platform: "Android", model: "Pixel 8" },
     }),
@@ -224,7 +253,9 @@ test("TEST 1: POST /admin/login authenticates owner username + password, updates
   assert.equal(json.authenticated, true);
   assert.equal(json.uid, OWNER_ADMIN_UID);
   assert.equal(json.email, OWNER_ADMIN_EMAIL);
-  assert.equal(json.username, DEFAULT_ADMIN_USERNAME);
+  assert.equal(json.phoneNumber, OWNER_ADMIN_PHONE_LOCAL);
+  assert.equal(json.phoneNumberE164, OWNER_ADMIN_PHONE_E164);
+  assert.equal(json.authMethod, "phone_password");
   assert.equal(json[ADMIN_CLAIM_KEY], true);
   assert.equal(json.role, "admin");
   assert.ok(json.customToken && json.customToken.startsWith("custom_jwt."));
@@ -246,33 +277,52 @@ test("TEST 1: POST /admin/login authenticates owner username + password, updates
   const setCookies = res.headers.getSetCookie();
   assert.ok(setCookies.some((c) => c.startsWith("jy_admin_sid=") && c.includes("HttpOnly") && c.includes("Secure") && c.includes("SameSite=Strict")));
   assert.ok(setCookies.some((c) => c.startsWith("jy_admin_csrf=") && c.includes("SameSite=Strict") && !c.includes("HttpOnly")));
+
+  // 1B: Normalized E.164 international format + Firebase Phone OTP ID token
+  const otpRes = await fetch(`${baseUrl}/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      phoneNumber: "+234 703-167-7024",
+      phoneIdToken: "owner_phone_otp_token",
+    }),
+  });
+  assert.equal(otpRes.status, 200);
+  const otpJson = await otpRes.json();
+  assert.equal(otpJson.authenticated, true);
+  assert.equal(otpJson.uid, OWNER_ADMIN_UID);
+  assert.equal(otpJson.authMethod, "phone_otp");
+  assert.equal(otpJson[ADMIN_CLAIM_KEY], true);
+  assert.equal(otpJson.role, "admin");
 });
 
-test("TEST 2: Invalid username, wrong password, or disabled admin returns generic 401 without disclosing which field failed", async () => {
-  const wrongPw = await fetch(`${baseUrl}/admin/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: "WrongPassword123!" }),
-  });
-  assert.equal(wrongPw.status, 401);
-  const wrongPwJson = await wrongPw.json();
-  assert.equal(wrongPwJson.error, "Invalid administrator username or password.");
+test("TEST 2: Legacy jyadmin username, other Nigerian phones, wrong OTP phone, phone-only without proof, and bad passwords return 401 uniformly", async () => {
+  const cases = [
+    { label: "wrong password", body: { phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: "WrongPassword123!" } },
+    { label: "other Nigerian phone with owner password", body: { phoneNumber: "08031234567", password: TEST_ADMIN_PASSWORD } },
+    { label: "other Nigerian E164 phone", body: { phoneNumber: "+2348099999999", password: TEST_ADMIN_PASSWORD } },
+    { label: "legacy jyadmin username", body: { username: "jyadmin", password: TEST_ADMIN_PASSWORD } },
+    { label: "jyadmin combined with owner phone", body: { username: "jyadmin", phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD } },
+    { label: "phone only without OTP or password", body: { phoneNumber: OWNER_ADMIN_PHONE_LOCAL } },
+    { label: "OTP token for different phone number", body: { phoneNumber: OWNER_ADMIN_PHONE_E164, phoneIdToken: "other_phone_otp_token" } },
+    { label: "Google token masquerading as phoneIdToken", body: { phoneNumber: OWNER_ADMIN_PHONE_E164, phoneIdToken: "owner_google_token" } },
+    { label: "empty payload", body: { phoneNumber: "", password: "" } },
+  ];
 
-  const wrongUser = await fetch(`${baseUrl}/admin/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "otheradmin", password: TEST_ADMIN_PASSWORD }),
-  });
-  assert.equal(wrongUser.status, 401);
-  const wrongUserJson = await wrongUser.json();
-  assert.equal(wrongUserJson.error, "Invalid administrator username or password.");
-
-  const missingCreds = await fetch(`${baseUrl}/admin/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "", password: "" }),
-  });
-  assert.equal(missingCreds.status, 401);
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    const res = await fetch(`${baseUrl}/admin/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": `198.51.100.${10 + i}`,
+      },
+      body: JSON.stringify(c.body),
+    });
+    assert.equal(res.status, 401, `Expected 401 for case: ${c.label}`);
+    const bodyJson = await res.json();
+    assert.equal(bodyJson.error, "Invalid administrator phone number or verification credentials.");
+  }
 });
 
 test("TEST 3: POST /admin/verify validates Firebase Custom Token ID token ({jySingleAdmin:true, role:'admin', custom}) and rejects students, legacy superadmin tokens, wrong UIDs, and revoked tokens", async () => {
@@ -331,7 +381,7 @@ test("TEST 4: Protected admin session, CSRF validation, logout, refresh token re
   const loginRes = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
   });
   const { sessionToken, csrfToken } = await loginRes.json();
 
@@ -365,7 +415,7 @@ test("TEST 4: Protected admin session, CSRF validation, logout, refresh token re
   const login2 = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
   });
   const { sessionToken: token2 } = await login2.json();
   currentNow += 31 * 60 * 1000;
@@ -379,7 +429,7 @@ test("TEST 5: Public admin registration/signup/create/grant endpoints are perman
   const loginRes = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
   });
   const { sessionToken } = await loginRes.json();
 
@@ -387,7 +437,7 @@ test("TEST 5: Public admin registration/signup/create/grant endpoints are perman
     const res = await fetch(`${baseUrl}${route}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionToken}` },
-      body: JSON.stringify({ username: "secondadmin", email: "second_admin@gmail.com" }),
+      body: JSON.stringify({ phoneNumber: "+2348031234567", email: "second_admin@gmail.com" }),
     });
     assert.equal(res.status, 403);
   }
@@ -410,7 +460,7 @@ test("TEST 6: Per-IP rate limiting locks only offending IP, resists X-Forwarded-
         "Content-Type": "application/json",
         "X-Forwarded-For": `203.0.113.${i + 1}, 198.51.100.10`,
       },
-      body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: "BadPassword!" }),
+      body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: "BadPassword!" }),
     });
     assert.equal(fail.status, 401);
   }
@@ -421,7 +471,7 @@ test("TEST 6: Per-IP rate limiting locks only offending IP, resists X-Forwarded-
       "Content-Type": "application/json",
       "X-Forwarded-For": "203.0.113.99, 198.51.100.10",
     },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: "BadPassword!" }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: "BadPassword!" }),
   });
   assert.equal(fifth.status, 429);
   assert.ok(fifth.headers.get("retry-after"));
@@ -432,7 +482,7 @@ test("TEST 6: Per-IP rate limiting locks only offending IP, resists X-Forwarded-
       "Content-Type": "application/json",
       "X-Forwarded-For": "198.51.100.77",
     },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
   });
   assert.equal(ownerDifferentIp.status, 200);
 
@@ -443,7 +493,7 @@ test("TEST 6: Per-IP rate limiting locks only offending IP, resists X-Forwarded-
       "Content-Type": "application/json",
       "X-Forwarded-For": "198.51.100.10",
     },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_E164, password: TEST_ADMIN_PASSWORD }),
   });
   assert.equal(unlocked.status, 200);
 });
@@ -489,7 +539,8 @@ test("TEST 7: POST /admin/setup works once when unprovisioned (owner Google veri
     assert.equal(ownerSetup.status, 201);
     const setupJson = await ownerSetup.json();
     assert.equal(setupJson.configured, true);
-    assert.equal(setupJson.username, DEFAULT_ADMIN_USERNAME);
+    assert.equal(setupJson.phoneNumber, OWNER_ADMIN_PHONE_LOCAL);
+    assert.equal(setupJson.phoneNumberE164, OWNER_ADMIN_PHONE_E164);
     assert.ok(setupJson.recoveryKey && setupJson.recoveryKey.length >= 20);
 
     // Second setup attempt is permanently rejected
@@ -500,11 +551,11 @@ test("TEST 7: POST /admin/setup works once when unprovisioned (owner Google veri
     });
     assert.equal(secondSetup.status, 403);
 
-    // Login works with the newly configured password
+    // Login works with the newly configured password + owner phone
     const loginAfterSetup = await fetch(`${setupUrl}/admin/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+      body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
     });
     assert.equal(loginAfterSetup.status, 200);
   } finally {
@@ -518,16 +569,16 @@ test("TEST 8: POST /admin/recover restricts password reset to verified owner Goo
   const initialLogin = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
   });
   assert.equal(initialLogin.status, 200);
   const { sessionToken: oldSession } = await initialLogin.json();
 
-  // Unauthenticated username-only recovery is rejected
+  // Unauthenticated phone-only recovery is rejected
   const unauthRecover = await fetch(`${baseUrl}/admin/recover`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, newPassword: TEST_ADMIN_PASSWORD_2 }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, newPassword: TEST_ADMIN_PASSWORD_2 }),
   });
   assert.equal(unauthRecover.status, 401);
 
@@ -556,6 +607,7 @@ test("TEST 8: POST /admin/recover restricts password reset to verified owner Goo
   assert.equal(ownerRecover.status, 200);
   const recJson = await ownerRecover.json();
   assert.equal(recJson.recovered, true);
+  assert.equal(recJson.phoneNumber, OWNER_ADMIN_PHONE_LOCAL);
 
   // Previous session was invalidated and Firebase refresh tokens were revoked
   const oldSessionCheck = await fetch(`${baseUrl}/admin/session`, {
@@ -568,7 +620,7 @@ test("TEST 8: POST /admin/recover restricts password reset to verified owner Goo
   const oldPwLogin = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
   });
   assert.equal(oldPwLogin.status, 401);
 
@@ -576,7 +628,7 @@ test("TEST 8: POST /admin/recover restricts password reset to verified owner Goo
   const newPwLogin = await fetch(`${baseUrl}/admin/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD_2 }),
+    body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD_2 }),
   });
   assert.equal(newPwLogin.status, 200);
 
@@ -589,7 +641,7 @@ test("TEST 8: POST /admin/recover restricts password reset to verified owner Goo
   assert.equal(keyRecover.status, 200);
 });
 
-test("TEST 9: Multi-instance store persistence, redacted audit logs (zero password/token leaks), and concurrent rate limiting", async () => {
+test("TEST 9: Multi-instance store persistence, redacted audit logs (zero password/phone/OTP/token leaks), and concurrent rate limiting", async () => {
   const concurrentResults = await Promise.all(
     Array.from({ length: 7 }, () =>
       fetch(`${baseUrl}/admin/login`, {
@@ -598,7 +650,7 @@ test("TEST 9: Multi-instance store persistence, redacted audit logs (zero passwo
           "Content-Type": "application/json",
           "X-Forwarded-For": "198.51.100.200",
         },
-        body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: "BadPassword!" }),
+        body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: "BadPassword!" }),
       })
     )
   );
@@ -614,11 +666,14 @@ test("TEST 9: Multi-instance store persistence, redacted audit logs (zero passwo
       "User-Agent": "Bearer leaked_token_in_ua",
     },
     body: JSON.stringify({
-      username: DEFAULT_ADMIN_USERNAME,
+      phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
       password: TEST_ADMIN_PASSWORD,
       deviceInfo: {
         platform: "Android",
         model: "Pixel 8",
+        phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
+        otp: "123456",
+        phoneIdToken: "leaked_phone_id_token",
         password: TEST_ADMIN_PASSWORD,
         customToken: "leaked_custom_token",
       },
@@ -662,7 +717,7 @@ test("TEST 9: Multi-instance store persistence, redacted audit logs (zero passwo
         "Content-Type": "application/json",
         "X-Forwarded-For": "198.51.100.200",
       },
-      body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+      body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
     });
     assert.equal(stillLockedOn2.status, 429);
 
@@ -677,10 +732,13 @@ test("TEST 9: Multi-instance store persistence, redacted audit logs (zero passwo
       TEST_SECRET,
       TEST_ADMIN_PASSWORD,
       TEST_RECOVERY_KEY,
+      OWNER_ADMIN_PHONE_LOCAL,
       sessionToken,
       customToken,
       "leaked_token_in_ua",
       "leaked_custom_token",
+      "leaked_phone_id_token",
+      "123456",
     ]) {
       assert.ok(!serialized.includes(secret), `Secret leaked in audit logs: ${secret}`);
     }
@@ -719,7 +777,7 @@ test("TEST 10: Server fails closed (503) if persistent store is unavailable", as
     const login = await fetch(`${url}/admin/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: DEFAULT_ADMIN_USERNAME, password: TEST_ADMIN_PASSWORD }),
+      body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
     });
     assert.equal(login.status, 503);
   } finally {
@@ -904,3 +962,69 @@ test("TEST 12: provisionOwnerAdminClaims defaults to read-only, assigns {jySingl
   assert.equal(clearedSessionsCalled, true);
   assert.deepEqual(users.get("stray_admin_uid").customClaims, { tier: "beta" });
 });
+
+test("TEST 13: Handler supports pre-parsed Express/Cloud Functions req.body, req.rawBody, and /adminAuth prefix", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+
+  function createMockExpressRes() {
+    let resolveDone;
+    const done = new Promise((r) => {
+      resolveDone = r;
+    });
+    const state = { statusCode: 200, headers: {}, bodyText: "" };
+    const res = {
+      writeHead(code, headers = {}) {
+        state.statusCode = code;
+        state.headers = headers;
+      },
+      end(chunk) {
+        state.bodyText = chunk ? String(chunk) : "";
+        resolveDone(state);
+      },
+    };
+    return { res, done };
+  }
+
+  // Case A: Cloud Functions v2 Express pre-parsed req.body + rawBody + req.path
+  const rawPayload = Buffer.from(
+    JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
+    "utf8"
+  );
+  const fakeReq = Object.assign(new PassThrough(), {
+    method: "POST",
+    url: "/admin/login",
+    path: "/adminAuth/admin/login",
+    headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.88" },
+    socket: { remoteAddress: "10.0.0.1" },
+    rawBody: rawPayload,
+    body: { phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD },
+  });
+  fakeReq.end(); // Already drained by Express body-parser
+
+  const mockA = createMockExpressRes();
+  await service.handler(fakeReq, mockA.res);
+  const resA = await mockA.done;
+  assert.equal(resA.statusCode, 200);
+  const jsonA = JSON.parse(resA.bodyText);
+  assert.equal(jsonA.authenticated, true);
+  assert.equal(jsonA[ADMIN_CLAIM_KEY], true);
+  assert.equal(jsonA.role, "admin");
+  assert.ok(jsonA.customToken);
+
+  // Case B: Malformed rawBody buffer returns 400 Invalid JSON payload cleanly
+  const badReq = Object.assign(new EventEmitter(), {
+    method: "POST",
+    url: "/admin/login",
+    path: "/admin/login",
+    headers: { "x-forwarded-for": "198.51.100.89" },
+    socket: { remoteAddress: "10.0.0.1" },
+    rawBody: Buffer.from("{bad-json", "utf8"),
+    body: undefined,
+  });
+  const mockB = createMockExpressRes();
+  await service.handler(badReq, mockB.res);
+  const resB = await mockB.done;
+  assert.equal(resB.statusCode, 400);
+});
+

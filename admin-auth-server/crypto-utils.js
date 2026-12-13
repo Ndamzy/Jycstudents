@@ -7,14 +7,15 @@ const OWNER_ADMIN_EMAIL = "joshua.dangana@gmail.com";
 const EXPECTED_PROJECT_ID = "gen-lang-client-0200990761";
 const ADMIN_CLAIM_KEY = "jySingleAdmin";
 const REQUIRED_ADMIN_ROLE = "admin";
-const DEFAULT_ADMIN_USERNAME = "jyadmin";
+const OWNER_ADMIN_PHONE_LOCAL = "07031677024";
+const OWNER_ADMIN_PHONE_E164 = "+2347031677024";
 const SINGLE_ADMIN_UID = OWNER_ADMIN_UID;
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 
-// Precomputed dummy scrypt hash so nonexistent usernames execute identical scrypt work
+// Precomputed dummy scrypt hash so unauthorized phone numbers execute identical scrypt work
 const DUMMY_SALT = Buffer.from("00112233445566778899aabbccddeeff", "hex");
 const DUMMY_KEY = crypto.scryptSync("dummy-constant-time-work", DUMMY_SALT, SCRYPT_KEYLEN, {
   N: SCRYPT_N,
@@ -75,6 +76,50 @@ function constantTimeEquals(a, b) {
   const aHash = crypto.createHash("sha256").update(a, "utf8").digest();
   const bHash = crypto.createHash("sha256").update(b, "utf8").digest();
   return crypto.timingSafeEqual(aHash, bHash);
+}
+
+/**
+ * Strictly normalizes Nigerian mobile numbers (`07031677024`, `+2347031677024`,
+ * `2347031677024`, `002347031677024`, `+23407031677024` with optional spaces/dashes/parens)
+ * to `{ local, e164 }` or returns `null` if invalid.
+ */
+function normalizeNigerianPhone(rawPhone) {
+  if (typeof rawPhone !== "string") return null;
+  const compact = rawPhone.replace(/[\s\-().]/g, "").trim();
+  if (!/^\+?[0-9]+$/.test(compact)) return null;
+
+  let national = null;
+  if (compact.startsWith("+2340") && compact.length === 15) {
+    national = compact.slice(5);
+  } else if (compact.startsWith("+234") && compact.length === 14) {
+    national = compact.slice(4);
+  } else if (compact.startsWith("002340") && compact.length === 17) {
+    national = compact.slice(6);
+  } else if (compact.startsWith("00234") && compact.length === 16) {
+    national = compact.slice(5);
+  } else if (compact.startsWith("2340") && compact.length === 14) {
+    national = compact.slice(4);
+  } else if (compact.startsWith("234") && compact.length === 13) {
+    national = compact.slice(3);
+  } else if (compact.startsWith("0") && compact.length === 11) {
+    national = compact.slice(1);
+  } else {
+    return null;
+  }
+
+  if (!/^[789][01][0-9]{8}$/.test(national)) {
+    return null;
+  }
+  return {
+    local: `0${national}`,
+    e164: `+234${national}`,
+  };
+}
+
+function isOwnerAdminPhone(rawPhone) {
+  const normalized = normalizeNigerianPhone(rawPhone);
+  if (!normalized) return false;
+  return constantTimeEquals(normalized.e164, OWNER_ADMIN_PHONE_E164);
 }
 
 function validateStrongPassword(password) {
@@ -157,12 +202,15 @@ module.exports = {
   EXPECTED_PROJECT_ID,
   ADMIN_CLAIM_KEY,
   REQUIRED_ADMIN_ROLE,
-  DEFAULT_ADMIN_USERNAME,
+  OWNER_ADMIN_PHONE_LOCAL,
+  OWNER_ADMIN_PHONE_E164,
   SINGLE_ADMIN_UID,
   DUMMY_KEY,
   hashSecret,
   verifySecret,
   constantTimeEquals,
+  normalizeNigerianPhone,
+  isOwnerAdminPhone,
   validateStrongPassword,
   signSessionToken,
   verifySessionToken,

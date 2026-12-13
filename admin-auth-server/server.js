@@ -8,11 +8,14 @@ const {
   EXPECTED_PROJECT_ID,
   ADMIN_CLAIM_KEY,
   REQUIRED_ADMIN_ROLE,
-  DEFAULT_ADMIN_USERNAME,
+  OWNER_ADMIN_PHONE_LOCAL,
+  OWNER_ADMIN_PHONE_E164,
   SINGLE_ADMIN_UID,
   hashSecret,
   verifySecret,
   constantTimeEquals,
+  normalizeNigerianPhone,
+  isOwnerAdminPhone,
   validateStrongPassword,
   signSessionToken,
   verifySessionToken,
@@ -87,6 +90,59 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 }
 
 function readJsonBody(req) {
+  if (Buffer.isBuffer(req.rawBody)) {
+    if (req.rawBody.length > MAX_BODY_BYTES) {
+      return Promise.reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
+    }
+    if (req.rawBody.length === 0) {
+      return Promise.resolve({});
+    }
+    if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body) && !Array.isArray(req.body)) {
+      return Promise.resolve(req.body);
+    }
+    try {
+      const parsed = JSON.parse(req.rawBody.toString("utf8"));
+      return Promise.resolve(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {});
+    } catch {
+      return Promise.reject(Object.assign(new Error("Invalid JSON payload."), { statusCode: 400 }));
+    }
+  }
+
+  if (req.body !== undefined && req.body !== null) {
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > MAX_BODY_BYTES) {
+        return Promise.reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
+      }
+      if (req.body.length === 0) return Promise.resolve({});
+      try {
+        const parsed = JSON.parse(req.body.toString("utf8"));
+        return Promise.resolve(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {});
+      } catch {
+        return Promise.reject(Object.assign(new Error("Invalid JSON payload."), { statusCode: 400 }));
+      }
+    }
+    if (typeof req.body === "string") {
+      if (Buffer.byteLength(req.body, "utf8") > MAX_BODY_BYTES) {
+        return Promise.reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
+      }
+      if (!req.body.trim()) return Promise.resolve({});
+      try {
+        const parsed = JSON.parse(req.body);
+        return Promise.resolve(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {});
+      } catch {
+        return Promise.reject(Object.assign(new Error("Invalid JSON payload."), { statusCode: 400 }));
+      }
+    }
+    if (typeof req.body === "object" && !Array.isArray(req.body)) {
+      return Promise.resolve(req.body);
+    }
+    return Promise.resolve({});
+  }
+
+  if (req.readableEnded) {
+    return Promise.resolve({});
+  }
+
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -166,13 +222,30 @@ function resolveDefaultFirebaseBridgeAndStore(logger, options = {}) {
           headers: { "Content-Type": "application/json", Authorization: "Bearer owner" },
           body: JSON.stringify({ idToken }),
         });
-        if (!resp.ok) {
+        let user = null;
+        if (resp.ok) {
+          const data = await resp.json();
+          user = Array.isArray(data.users) ? data.users[0] : null;
+        }
+        if (!user) {
+          const fallbackLookupUrl = `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:lookup?key=emulator-key`;
+          const fallbackResp = await fetch(fallbackLookupUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ idToken }),
+          });
+          if (!fallbackResp.ok) {
+            throw Object.assign(new Error("Firebase ID token verification failed against Auth Emulator."), {
+              code: "auth/invalid-id-token",
+            });
+          }
+          const fallbackData = await fallbackResp.json();
+          user = Array.isArray(fallbackData.users) ? fallbackData.users[0] : null;
+        } else if (!resp.ok) {
           throw Object.assign(new Error("Firebase ID token verification failed against Auth Emulator."), {
             code: "auth/invalid-id-token",
           });
         }
-        const data = await resp.json();
-        const user = Array.isArray(data.users) ? data.users[0] : null;
         if (!user) {
           throw Object.assign(new Error("Firebase Auth Emulator user not found for token."), {
             code: "auth/user-not-found",
@@ -199,12 +272,17 @@ function resolveDefaultFirebaseBridgeAndStore(logger, options = {}) {
           uid: user.localId,
           email: user.email || decodedPayload.email || "",
           email_verified: Boolean(user.emailVerified),
+          phone_number: user.phoneNumber || decodedPayload.phone_number || "",
+          ...(decodedPayload[ADMIN_CLAIM_KEY] !== undefined
+            ? { [ADMIN_CLAIM_KEY]: decodedPayload[ADMIN_CLAIM_KEY] }
+            : {}),
+          ...(decodedPayload.role !== undefined ? { role: decodedPayload.role } : {}),
           ...customClaims,
           firebase: {
             sign_in_provider:
               decodedPayload.firebase?.sign_in_provider ||
               (user.providerUserInfo || [])[0]?.providerId ||
-              "custom",
+              (user.phoneNumber ? "phone" : "custom"),
           },
         };
       },
@@ -327,7 +405,9 @@ function extractBearerToken(req) {
 }
 
 /**
- * Hardened Administrator Username/Password + Firebase Custom Token Backend Service.
+ * Hardened Owner-Phone (07031677024 / +2347031677024) + Firebase Custom Token Backend Service.
+ * Authenticates the single owner administrator via verified Firebase Phone OTP ID token and/or
+ * salted scrypt password, minting Custom Tokens for UID msUb7EcbUye0HyBqCNMe7FCIKvA3.
  * All credentials, sessions, IP throttles, and audit logs persist via `store` (`admin_security`,
  * `admin_sessions`, `admin_login_throttle`, `admin_auth_audit` — locked from client access).
  */
@@ -335,9 +415,19 @@ function createAdminAuthService(options = {}) {
   const nowFn = options.nowFn || (() => Date.now());
   const logger = options.logger || console;
 
+  const configuredPhoneRaw =
+    options.adminPhoneNumber ??
+    options.adminPhone ??
+    process.env.ADMIN_PHONE_NUMBER ??
+    OWNER_ADMIN_PHONE_E164;
+  const configuredNormalizedPhone = normalizeNigerianPhone(configuredPhoneRaw);
+  const pinnedPhoneMatches =
+    configuredNormalizedPhone !== null &&
+    constantTimeEquals(configuredNormalizedPhone.e164, OWNER_ADMIN_PHONE_E164);
+
   const config = {
     sessionSecret: options.sessionSecret ?? process.env.ADMIN_SESSION_SECRET ?? "",
-    adminUsername: options.adminUsername ?? process.env.ADMIN_USERNAME ?? DEFAULT_ADMIN_USERNAME,
+    adminPhoneE164: pinnedPhoneMatches ? OWNER_ADMIN_PHONE_E164 : "",
     adminPasswordHash: options.adminPasswordHash ?? process.env.ADMIN_PASSWORD_HASH ?? "",
     recoveryKeyHash: options.recoveryKeyHash ?? process.env.ADMIN_RECOVERY_KEY_HASH ?? "",
     paymentGatewaySecret: options.paymentGatewaySecret ?? process.env.PAYMENT_GATEWAY_SECRET ?? "",
@@ -378,6 +468,7 @@ function createAdminAuthService(options = {}) {
 
   function isServerConfigured() {
     return (
+      pinnedPhoneMatches &&
       typeof config.sessionSecret === "string" &&
       config.sessionSecret.length >= 16 &&
       typeof idTokenVerifier === "function" &&
@@ -387,24 +478,44 @@ function createAdminAuthService(options = {}) {
     );
   }
 
+  function getServerConfigError() {
+    if (!pinnedPhoneMatches) {
+      return "Administrator phone configuration violates single-owner phone policy.";
+    }
+    if (!store) {
+      return "Administrator authentication backend persistent store is unavailable.";
+    }
+    if (typeof config.sessionSecret !== "string" || config.sessionSecret.length < 16) {
+      return "Administrator backend session secret (ADMIN_SESSION_SECRET) is not configured.";
+    }
+    if (typeof idTokenVerifier !== "function" || typeof customTokenCreator !== "function") {
+      return "Firebase Admin SDK authentication bridge is unavailable on the backend.";
+    }
+    return "Administrator authentication backend is not configured.";
+  }
+
   async function resolveAdminCredentials() {
     if (store && typeof store.getAdminCredentials === "function") {
       const stored = await store.getAdminCredentials();
-      if (stored && typeof stored.passwordHash === "string" && stored.passwordHash.trim()) {
+      if (stored && typeof stored === "object") {
+        const storedPhoneRaw = typeof stored.phoneNumber === "string" ? stored.phoneNumber.trim() : "";
+        const phoneAuthorized = storedPhoneRaw ? isOwnerAdminPhone(storedPhoneRaw) : true;
         return {
-          username: String(stored.username || config.adminUsername || DEFAULT_ADMIN_USERNAME).trim(),
+          phoneNumber: OWNER_ADMIN_PHONE_E164,
+          phoneAuthorized,
           uid: String(stored.uid || OWNER_ADMIN_UID).trim(),
           ownerEmail: String(stored.ownerEmail || OWNER_ADMIN_EMAIL).trim().toLowerCase(),
-          passwordHash: stored.passwordHash.trim(),
+          passwordHash: typeof stored.passwordHash === "string" ? stored.passwordHash.trim() : "",
           recoveryKeyHash: String(stored.recoveryKeyHash || config.recoveryKeyHash || "").trim(),
-          enabled: stored.enabled !== false,
+          enabled: stored.enabled !== false && phoneAuthorized,
           source: "store",
         };
       }
     }
     if (typeof config.adminPasswordHash === "string" && config.adminPasswordHash.trim()) {
       return {
-        username: String(config.adminUsername || DEFAULT_ADMIN_USERNAME).trim(),
+        phoneNumber: OWNER_ADMIN_PHONE_E164,
+        phoneAuthorized: true,
         uid: OWNER_ADMIN_UID,
         ownerEmail: OWNER_ADMIN_EMAIL,
         passwordHash: config.adminPasswordHash.trim(),
@@ -423,11 +534,11 @@ function createAdminAuthService(options = {}) {
     );
   }
 
-  async function recordAudit({ eventType, outcome, usernameMatched = false, details, ip, deviceInfo }) {
+  async function recordAudit({ eventType, outcome, phoneMatched = false, usernameMatched = false, details, ip, deviceInfo }) {
     const doc = buildAuditDocument({
       eventType,
       outcome,
-      usernameMatched,
+      phoneMatched: Boolean(phoneMatched || usernameMatched),
       reason: details,
       clientIp: ip,
       deviceInfo,
@@ -563,7 +674,13 @@ function createAdminAuthService(options = {}) {
     );
   }
 
-  async function issueAdminSession(ip, username) {
+  function validateOwnerPhoneOtpClaims(decoded) {
+    const provider = decoded?.firebase?.sign_in_provider || "";
+    const phoneClaim = typeof decoded?.phone_number === "string" ? decoded.phone_number : "";
+    return provider === "phone" && isOwnerAdminPhone(phoneClaim);
+  }
+
+  async function issueAdminSession(ip, phoneNumber = OWNER_ADMIN_PHONE_E164) {
     const now = nowFn();
     const sessionId = crypto.randomBytes(32).toString("hex");
     const csrfToken = crypto.randomBytes(32).toString("base64url");
@@ -577,7 +694,7 @@ function createAdminAuthService(options = {}) {
       expiresAtMs,
       lastActivityAtMs: now,
       ip,
-      username,
+      phoneNumber,
     };
     await store.setSession(sessionId, sessionRecord);
 
@@ -610,7 +727,7 @@ function createAdminAuthService(options = {}) {
 
   async function authenticateSessionRequest(req, { requireCsrfForCookie = true } = {}) {
     if (!isServerConfigured()) {
-      return { ok: false, statusCode: 503, error: "Administrator service is not configured." };
+      return { ok: false, statusCode: 503, error: getServerConfigError() };
     }
     const now = nowFn();
     const authHeader = req.headers.authorization || "";
@@ -779,16 +896,19 @@ function createAdminAuthService(options = {}) {
 
   async function handler(req, res) {
     const ip = normalizeIp(req, config.trustedProxyHops);
-    const urlPath = (req.url || "/").split("?")[0];
+    const rawPath = (typeof req.path === "string" && req.path ? req.path : req.url || "/").split("?")[0];
+    const urlPath = rawPath.replace(/^\/adminAuth(?=\/|$)/, "") || "/";
 
     try {
-      // Health check (exposes ZERO secrets)
+      // Health check (exposes ZERO secrets or raw owner phone PII)
       if (req.method === "GET" && urlPath === "/health") {
         const creds = store ? await resolveAdminCredentials().catch(() => null) : null;
         return sendJson(res, 200, {
           ok: true,
           configured: isServerConfigured(),
           credentialsConfigured: Boolean(creds && creds.passwordHash),
+          ownerPhonePinned: pinnedPhoneMatches,
+          supportsPhoneOtp: typeof idTokenVerifier === "function",
           persistenceMode: store ? store.mode : "unconfigured",
           projectId: config.expectedProjectId,
           databaseId: config.firestoreDatabaseId,
@@ -815,10 +935,10 @@ function createAdminAuthService(options = {}) {
         });
       }
 
-      // 1A. POST /admin/login — Owner-only username + scrypt password login -> mints Firebase Custom Token
+      // 1A. POST /admin/login — Exclusive owner phone (07031677024 / +2347031677024) + Phone OTP ID token OR scrypt password -> mints Firebase Custom Token
       if (req.method === "POST" && urlPath === "/admin/login") {
         if (!isServerConfigured()) {
-          return sendJson(res, 503, { error: "Administrator authentication backend is not configured or persistent store is unavailable." });
+          return sendJson(res, 503, { error: getServerConfigError() });
         }
 
         const body = await readJsonBody(req);
@@ -830,7 +950,7 @@ function createAdminAuthService(options = {}) {
           await recordAudit({
             eventType: "ADMIN_LOGIN_LOCKED_OUT",
             outcome: "locked_out",
-            usernameMatched: false,
+            phoneMatched: false,
             details: "Rejected administrator login during active per-IP lockout window",
             ip,
             deviceInfo,
@@ -847,30 +967,60 @@ function createAdminAuthService(options = {}) {
         }
 
         const creds = await resolveAdminCredentials();
-        if (!creds || !creds.passwordHash) {
-          return sendJson(res, 503, {
-            error: "Administrator credentials have not been provisioned on the backend server.",
+        if (creds && (!creds.enabled || creds.uid !== OWNER_ADMIN_UID || !creds.phoneAuthorized)) {
+          await recordFailedAttempt(ip);
+          await recordAudit({
+            eventType: "ADMIN_ACCESS_DENIED",
+            outcome: "denied",
+            phoneMatched: false,
+            details: "Administrator account is disabled or violates single-owner binding",
+            ip,
+            deviceInfo,
+          });
+          return sendJson(res, 403, {
+            error: "Administrator access is disabled or blocked by single-owner policy.",
           });
         }
 
-        const submittedUsername = typeof body.username === "string" ? body.username.trim() : "";
+        const submittedPhoneRaw = typeof body.phoneNumber === "string" ? body.phoneNumber.trim() : "";
+        const normalizedPhone = normalizeNigerianPhone(submittedPhoneRaw);
+        const phoneMatches =
+          normalizedPhone !== null &&
+          constantTimeEquals(normalizedPhone.e164, OWNER_ADMIN_PHONE_E164) &&
+          typeof body.username !== "string";
+
+        const submittedPhoneIdToken = typeof body.phoneIdToken === "string" ? body.phoneIdToken.trim() : "";
         const submittedPassword = typeof body.password === "string" ? body.password : "";
 
-        const usernameMatches = constantTimeEquals(submittedUsername, creds.username);
-        // Always perform scrypt verification even when username does not match to equalize response timing
-        const passwordMatches = verifySecret(
-          submittedPassword,
-          usernameMatches ? creds.passwordHash : ""
-        );
-        const accountAuthorized = creds.enabled === true && creds.uid === OWNER_ADMIN_UID;
+        let otpVerified = false;
+        if (submittedPhoneIdToken) {
+          try {
+            const decodedPhone = await idTokenVerifier(submittedPhoneIdToken);
+            otpVerified = validateOwnerPhoneOtpClaims(decodedPhone);
+          } catch {
+            otpVerified = false;
+          }
+        }
 
-        if (!usernameMatches || !passwordMatches || !accountAuthorized) {
+        if (phoneMatches && !submittedPhoneIdToken && submittedPassword && (!creds || !creds.passwordHash)) {
+          return sendJson(res, 503, {
+            error: "Administrator password credentials are not provisioned on the backend server. Sign in using Owner Phone SMS OTP verification or run owner setup.",
+          });
+        }
+
+        const passwordMatches = submittedPassword
+          ? verifySecret(submittedPassword, phoneMatches && creds?.passwordHash ? creds.passwordHash : "")
+          : (verifySecret("", ""), false);
+
+        const credentialProofVerified = otpVerified || passwordMatches;
+
+        if (!phoneMatches || !credentialProofVerified) {
           const lockedNow = await recordFailedAttempt(ip);
           await recordAudit({
             eventType: lockedNow ? "ADMIN_LOGIN_LOCKED_OUT" : "ADMIN_LOGIN_FAILED",
             outcome: lockedNow ? "locked_out" : "failed",
-            usernameMatched: usernameMatches,
-            details: "Invalid administrator username or password",
+            phoneMatched: phoneMatches,
+            details: "Rejected administrator login: unauthorized phone number or invalid verification credentials",
             ip,
             deviceInfo,
           });
@@ -887,7 +1037,7 @@ function createAdminAuthService(options = {}) {
             );
           }
           return sendJson(res, 401, {
-            error: "Invalid administrator username or password.",
+            error: "Invalid administrator phone number or verification credentials.",
           });
         }
 
@@ -901,14 +1051,24 @@ function createAdminAuthService(options = {}) {
           [ADMIN_CLAIM_KEY]: true,
           role: REQUIRED_ADMIN_ROLE,
         };
-        const customToken = await customTokenCreator(OWNER_ADMIN_UID, customClaims);
-        const { csrfToken, sessionToken, expiresAtMs, cookies } = await issueAdminSession(ip, creds.username);
+        let customToken;
+        try {
+          customToken = await customTokenCreator(OWNER_ADMIN_UID, customClaims);
+        } catch (err) {
+          logger.error?.(`Failed to mint Firebase custom token: ${err?.message || "unknown error"}`);
+          return sendJson(res, 503, {
+            error: "Unable to sign Firebase Custom Token on backend. Verify IAM Service Account Token Creator permissions.",
+          });
+        }
+
+        const authMethod = otpVerified ? "phone_otp" : "phone_password";
+        const { csrfToken, sessionToken, expiresAtMs, cookies } = await issueAdminSession(ip, OWNER_ADMIN_PHONE_E164);
 
         await recordAudit({
           eventType: "ADMIN_LOGIN_SUCCESS",
           outcome: "success",
-          usernameMatched: true,
-          details: "Owner administrator authenticated via username/password and issued Firebase custom token",
+          phoneMatched: true,
+          details: `Owner administrator authenticated via ${authMethod} and issued Firebase custom token`,
           ip,
           deviceInfo,
         });
@@ -920,7 +1080,9 @@ function createAdminAuthService(options = {}) {
             authenticated: true,
             uid: OWNER_ADMIN_UID,
             email: OWNER_ADMIN_EMAIL,
-            username: creds.username,
+            phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
+            phoneNumberE164: OWNER_ADMIN_PHONE_E164,
+            authMethod,
             [ADMIN_CLAIM_KEY]: true,
             role: REQUIRED_ADMIN_ROLE,
             customToken,
@@ -937,7 +1099,7 @@ function createAdminAuthService(options = {}) {
       // 1B. POST /admin/verify — Verifies existing Firebase Custom-Token ID Token on session resume
       if (req.method === "POST" && urlPath === "/admin/verify") {
         if (!isServerConfigured()) {
-          return sendJson(res, 503, { error: "Administrator verification backend is not provisioned or persistent store is unavailable." });
+          return sendJson(res, 503, { error: getServerConfigError() });
         }
 
         const body = await readJsonBody(req);
@@ -1021,18 +1183,17 @@ function createAdminAuthService(options = {}) {
         }
 
         const creds = await resolveAdminCredentials();
-        if (creds && creds.enabled === false) {
+        if (creds && (!creds.enabled || !creds.phoneAuthorized || creds.uid !== OWNER_ADMIN_UID)) {
           return sendJson(res, 403, { error: "Administrator account is disabled." });
         }
 
         await clearThrottle(ip);
-        const username = creds?.username || config.adminUsername || DEFAULT_ADMIN_USERNAME;
-        const { csrfToken, sessionToken, expiresAtMs, cookies } = await issueAdminSession(ip, username);
+        const { csrfToken, sessionToken, expiresAtMs, cookies } = await issueAdminSession(ip, OWNER_ADMIN_PHONE_E164);
 
         await recordAudit({
           eventType: "ADMIN_SESSION_VERIFIED",
           outcome: "success",
-          usernameMatched: true,
+          phoneMatched: true,
           details: "Owner administrator verified via Firebase custom-token ID token",
           ip,
           deviceInfo,
@@ -1045,7 +1206,8 @@ function createAdminAuthService(options = {}) {
             authenticated: true,
             uid: OWNER_ADMIN_UID,
             email: OWNER_ADMIN_EMAIL,
-            username,
+            phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
+            phoneNumberE164: OWNER_ADMIN_PHONE_E164,
             [ADMIN_CLAIM_KEY]: true,
             role: REQUIRED_ADMIN_ROLE,
             sessionToken,
@@ -1061,7 +1223,7 @@ function createAdminAuthService(options = {}) {
       // 1C. POST /admin/setup — Owner-verified write-once initial password setup when unprovisioned
       if (req.method === "POST" && urlPath === "/admin/setup") {
         if (!isServerConfigured()) {
-          return sendJson(res, 503, { error: "Administrator setup backend is not configured." });
+          return sendJson(res, 503, { error: getServerConfigError() });
         }
         const retryMs = await checkLockout(ip);
         if (retryMs > 0) {
@@ -1104,13 +1266,12 @@ function createAdminAuthService(options = {}) {
           return sendJson(res, 400, { error: pwError });
         }
 
-        const username = DEFAULT_ADMIN_USERNAME;
         const rawRecoveryKey = crypto.randomBytes(24).toString("base64url");
         const passwordHash = hashSecret(newPassword);
         const recoveryKeyHash = hashSecret(rawRecoveryKey);
 
         const bootstrap = await store.bootstrapAdminCredentials({
-          username,
+          phoneNumber: OWNER_ADMIN_PHONE_E164,
           uid: OWNER_ADMIN_UID,
           ownerEmail: OWNER_ADMIN_EMAIL,
           passwordHash,
@@ -1132,7 +1293,7 @@ function createAdminAuthService(options = {}) {
         await recordAudit({
           eventType: "ADMIN_INITIAL_SETUP",
           outcome: "success",
-          usernameMatched: true,
+          phoneMatched: true,
           details: "Owner completed initial administrator password setup",
           ip,
           deviceInfo,
@@ -1140,7 +1301,8 @@ function createAdminAuthService(options = {}) {
 
         return sendJson(res, 201, {
           configured: true,
-          username,
+          phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
+          phoneNumberE164: OWNER_ADMIN_PHONE_E164,
           uid: OWNER_ADMIN_UID,
           recoveryKey: rawRecoveryKey,
         });
@@ -1149,7 +1311,7 @@ function createAdminAuthService(options = {}) {
       // 1D. POST /admin/recover — Owner-verified password reset (Owner Google ID token OR valid server recovery key)
       if (req.method === "POST" && urlPath === "/admin/recover") {
         if (!isServerConfigured()) {
-          return sendJson(res, 503, { error: "Administrator recovery backend is not configured." });
+          return sendJson(res, 503, { error: getServerConfigError() });
         }
 
         const retryMs = await checkLockout(ip);
@@ -1227,12 +1389,11 @@ function createAdminAuthService(options = {}) {
           return sendJson(res, 400, { error: pwError });
         }
 
-        const username = existing?.username || config.adminUsername || DEFAULT_ADMIN_USERNAME;
         const newPasswordHash = hashSecret(newPassword);
         const recoveryKeyHash = existing?.recoveryKeyHash || config.recoveryKeyHash || hashSecret(crypto.randomBytes(24).toString("base64url"));
 
         await store.setAdminCredentials({
-          username,
+          phoneNumber: OWNER_ADMIN_PHONE_E164,
           uid: OWNER_ADMIN_UID,
           ownerEmail: OWNER_ADMIN_EMAIL,
           passwordHash: newPasswordHash,
@@ -1251,7 +1412,7 @@ function createAdminAuthService(options = {}) {
         await recordAudit({
           eventType: "ADMIN_PASSWORD_RECOVERED",
           outcome: "success",
-          usernameMatched: true,
+          phoneMatched: true,
           details: "Owner administrator password reset and all active sessions revoked",
           ip,
           deviceInfo,
@@ -1259,7 +1420,8 @@ function createAdminAuthService(options = {}) {
 
         return sendJson(res, 200, {
           recovered: true,
-          username,
+          phoneNumber: OWNER_ADMIN_PHONE_LOCAL,
+          phoneNumberE164: OWNER_ADMIN_PHONE_E164,
           uid: OWNER_ADMIN_UID,
           message: "Administrator password updated. All previous sessions were revoked.",
         });

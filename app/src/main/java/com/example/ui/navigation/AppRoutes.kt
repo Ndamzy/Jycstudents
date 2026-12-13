@@ -307,7 +307,7 @@ fun AuthenticatedAppShell(
         OwnerReauthenticationRequiredScreen(
           reason =
             adminVerificationError
-              ?: "Administrator authentication requires signing in via Administrator Login with username '${JyCatalogDefaults.ADMIN_USERNAME}' and verified backend validation. Please sign out and sign in again.",
+              ?: "Administrator authentication requires signing in via Administrator Login with owner phone '${JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL}' and verified backend validation. Please sign out and sign in again.",
           onSignOutAndReverify = onSignOut,
         )
         return

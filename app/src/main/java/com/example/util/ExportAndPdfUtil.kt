@@ -94,10 +94,15 @@ object ExportAndPdfUtil {
     val opayName = settings.opayAccountName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NAME }
     val opayNum = settings.opayAccountNumber.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NUMBER }
 
+    val officialHeadOffice =
+      settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS }
+    val officialBranchOffice =
+      settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
+
     canvas.drawText(settings.institutionName, 118f, 44f, titlePaint)
     canvas.drawText("OFFICIAL STUDENT REGISTRATION INFORMATION SHEET", 118f, 66f, subPaint)
     canvas.drawText("$officialSlogan • Tel: $officialPrimary / $officialAlt", 118f, 84f, subPaint)
-    canvas.drawText("${settings.physicalAddress.take(66)}", 118f, 100f, subPaint)
+    canvas.drawText("Head Office (Abuja) & Branch Office (Nasarawa State)", 118f, 100f, subPaint)
 
     // Student passport photo on top-right of body
     val passportBitmap = ImageCompressionUtil.decodeBase64ToBitmap(student.passportPhotoBase64)
@@ -170,6 +175,18 @@ object ExportAndPdfUtil {
         isAntiAlias = true
       }
     canvas.drawText(
+      "Head Office (FCT Abuja): ${officialHeadOffice.take(78)}",
+      32f,
+      750f,
+      footerPaint,
+    )
+    canvas.drawText(
+      "Branch Office (Nasarawa): ${officialBranchOffice.take(78)}",
+      32f,
+      766f,
+      footerPaint,
+    )
+    canvas.drawText(
       "Call/WhatsApp: $officialPrimary • Alt: $officialAlt • $officialEmail • $officialWebsite",
       32f,
       784f,
@@ -212,7 +229,10 @@ object ExportAndPdfUtil {
     val officialAlt = settings.alternativePhone.ifBlank { JyCatalogDefaults.OFFICIAL_ALT_PHONE }
     val officialEmail = settings.email.ifBlank { JyCatalogDefaults.OFFICIAL_EMAIL }
     val officialWebsite = settings.website.ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE }
-    val officialAddress = settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_ADDRESS }
+    val officialAddress =
+      settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS }
+    val officialBranchAddress =
+      settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
     val officialSlogan = settings.slogan.ifBlank { JyCatalogDefaults.OFFICIAL_SLOGAN }
     val opayBank = settings.opayBankName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_BANK }
     val opayName = settings.opayAccountName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NAME }
@@ -329,25 +349,31 @@ object ExportAndPdfUtil {
     val footerPaint =
       Paint().apply {
         color = Color.parseColor("#475569")
-        textSize = 10.5f
+        textSize = 10f
         isAntiAlias = true
       }
     canvas.drawText(
       "Website: $officialWebsite • Email: $officialEmail • Call/WhatsApp: $officialPrimary • Alt: $officialAlt",
       36f,
+      740f,
+      footerPaint,
+    )
+    canvas.drawText(
+      "Head Office (FCT Abuja): $officialAddress",
+      36f,
       758f,
       footerPaint,
     )
     canvas.drawText(
-      "Address: $officialAddress",
+      "Branch Office (Nasarawa State): $officialBranchAddress",
       36f,
-      778f,
+      776f,
       footerPaint,
     )
     canvas.drawText(
       "${settings.institutionName} — $officialSlogan",
       36f,
-      798f,
+      796f,
       footerPaint,
     )
 
@@ -521,7 +547,10 @@ object ExportAndPdfUtil {
     val officialAlt = settings.alternativePhone.ifBlank { JyCatalogDefaults.OFFICIAL_ALT_PHONE }
     val officialEmail = settings.email.ifBlank { JyCatalogDefaults.OFFICIAL_EMAIL }
     val officialWebsite = settings.website.ifBlank { JyCatalogDefaults.OFFICIAL_WEBSITE }
-    val officialAddress = settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_ADDRESS }
+    val officialAddress =
+      settings.physicalAddress.ifBlank { JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS }
+    val officialBranchAddress =
+      settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
     val officialSlogan = settings.slogan.ifBlank { JyCatalogDefaults.OFFICIAL_SLOGAN }
     val opayBank = settings.opayBankName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_BANK }
     val opayName = settings.opayAccountName.ifBlank { JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NAME }
@@ -630,25 +659,37 @@ object ExportAndPdfUtil {
     val footerPaint =
       Paint().apply {
         color = Color.parseColor("#475569")
-        textSize = 10.5f
+        textSize = 9.8f
         isAntiAlias = true
       }
     canvas.drawText(
       "Official Bank: $opayBank • Account Name: $opayName ($opayNum)",
       36f,
-      746f,
+      732f,
       footerPaint,
     )
     canvas.drawText(
       "Call/WhatsApp: $officialPrimary • Alt Call: $officialAlt • $officialEmail • $officialWebsite",
       36f,
-      766f,
+      750f,
+      footerPaint,
+    )
+    canvas.drawText(
+      "Head Office (FCT Abuja): $officialAddress",
+      36f,
+      768f,
+      footerPaint,
+    )
+    canvas.drawText(
+      "Branch Office (Nasarawa State): $officialBranchAddress",
+      36f,
+      786f,
       footerPaint,
     )
     canvas.drawText(
       "${settings.institutionName} • $officialSlogan",
       36f,
-      786f,
+      804f,
       footerPaint,
     )
 

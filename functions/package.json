@@ -1,0 +1,19 @@
+{
+  "name": "jy-computers-admin-auth-functions",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Firebase Cloud Functions (Gen 2) backend for JY-COMPUTERS Single-Owner Administrator Authentication",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test function.test.js",
+    "serve": "firebase emulators:start --only functions,auth,firestore",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.0.0"
+  }
+}

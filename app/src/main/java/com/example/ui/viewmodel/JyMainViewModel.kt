@@ -181,7 +181,7 @@ class JyMainViewModel(
             profileRepo.updateOnlinePresence(true)
           } else {
             _adminVerificationError.value =
-              "Administrator verification required: sign in via Administrator Login with username '${JyCatalogDefaults.ADMIN_USERNAME}' and password (with ADMIN_AUTH_ENDPOINT_URL reachable)."
+              "Administrator verification required: sign in via Administrator Login with owner phone '${JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL}' (with ADMIN_AUTH_ENDPOINT_URL configured and reachable)."
           }
         } else {
           _isAdminVerified.value = false

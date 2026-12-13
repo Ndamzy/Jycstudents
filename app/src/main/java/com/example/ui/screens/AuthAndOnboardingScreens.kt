@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -39,13 +42,16 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -58,6 +64,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -108,6 +115,7 @@ import com.example.data.model.Programme
 import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.AdminAuthResult
 import com.example.data.remote.GoogleAuthHelper
+import com.example.data.remote.PhoneOtpSendResult
 import com.example.ui.components.JyBusinessFooter
 import com.example.ui.components.OfficialContactCard
 import com.example.ui.components.OfficialJyLogoBadge
@@ -116,11 +124,19 @@ import com.example.ui.components.PassportCameraCaptureDialog
 import com.example.ui.theme.JyDeepNavy
 import com.example.ui.theme.JyRoyalBlue
 import com.example.util.ImageCompressionUtil
+import com.google.firebase.auth.PhoneAuthProvider
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
 
 @Composable
 fun SplashScreen(onFinished: () -> Unit) {
@@ -269,6 +285,11 @@ fun WelcomeScreen(
             Triple(Icons.Filled.School, "Certified IT & Repair Courses", "Basic, Certificate, Diploma, Coding & Hardware"),
             Triple(Icons.Filled.Payments, "Official OPay Business Account", "OPay • Jy-computers • 6118366524 • All Services"),
             Triple(Icons.Filled.MenuBook, "ICT, Web, NYSC, CAC & Printing", "Instant invoices & confirmed PDF receipts"),
+            Triple(
+              Icons.Filled.LocationOn,
+              "Abuja Head Office & Nasarawa Branch",
+              "Head Office: Jikwoyi Phase 3 Ext., Abuja • Branch: Old Dagbadna, Karu, Nasarawa State",
+            ),
           )
         highlights.forEach { (icon, title, desc) ->
           Card(
@@ -346,44 +367,97 @@ fun LoginScreen(
   var isLoading by remember { mutableStateOf(false) }
   var errorMsg by remember { mutableStateOf<String?>(null) }
   var infoMsg by remember { mutableStateOf<String?>(null) }
-  var adminUsername by remember { mutableStateOf("") }
+  var adminPhoneNumber by remember { mutableStateOf("") }
+  var adminVerificationMode by remember { mutableIntStateOf(0) } // 0 = SMS OTP, 1 = Owner Password
   var adminPassword by remember { mutableStateOf("") }
   var showAdminPassword by remember { mutableStateOf(false) }
+  var otpCode by remember { mutableStateOf("") }
+  var otpVerificationId by remember { mutableStateOf<String?>(null) }
+  var otpResendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
 
-  fun submitAdminLogin() {
+  fun handleAdminAuthResult(result: AdminAuthResult) {
+    isLoading = false
+    when (result) {
+      is AdminAuthResult.Success -> {
+        adminPassword = ""
+        otpCode = ""
+        otpVerificationId = null
+        otpResendToken = null
+        onAuthSuccess()
+      }
+      is AdminAuthResult.SetupRequired -> errorMsg = result.message
+      is AdminAuthResult.ServiceUnavailable -> errorMsg = result.message
+      is AdminAuthResult.LockedOut -> errorMsg = result.message
+      is AdminAuthResult.Failed -> errorMsg = result.message
+    }
+  }
+
+  fun requestAdminSmsOtp(forceResend: Boolean = false) {
     errorMsg = null
     infoMsg = null
     isLoading = true
     scope.launch {
       when (
-        val result =
-          AdminAuthClient.loginWithUsernameAndPassword(
-            username = adminUsername,
-            password = adminPassword,
+        val sendResult =
+          AdminAuthClient.requestOwnerPhoneOtp(
+            phoneNumber = adminPhoneNumber,
+            activity = context.findActivity(),
+            resendToken = if (forceResend) otpResendToken else null,
           )
       ) {
-        is AdminAuthResult.Success -> {
-          adminPassword = ""
+        is PhoneOtpSendResult.CodeSent -> {
+          otpVerificationId = sendResult.verificationId
+          otpResendToken = sendResult.resendToken
           isLoading = false
-          onAuthSuccess()
+          infoMsg = "Verification code sent to your authorized phone number."
         }
-        is AdminAuthResult.SetupRequired -> {
-          isLoading = false
-          errorMsg = result.message
+        is PhoneOtpSendResult.AutoVerifiedCredential -> {
+          infoMsg = "Phone verified automatically. Completing administrator sign-in..."
+          val loginRes =
+            AdminAuthClient.verifyPhoneCredentialAndLogin(
+              phoneNumber = adminPhoneNumber,
+              credential = sendResult.credential,
+            )
+          handleAdminAuthResult(loginRes)
         }
-        is AdminAuthResult.ServiceUnavailable -> {
+        is PhoneOtpSendResult.Failed -> {
           isLoading = false
-          errorMsg = result.message
-        }
-        is AdminAuthResult.LockedOut -> {
-          isLoading = false
-          errorMsg = result.message
-        }
-        is AdminAuthResult.Failed -> {
-          isLoading = false
-          errorMsg = result.message
+          errorMsg = sendResult.message
         }
       }
+    }
+  }
+
+  fun submitAdminOtpVerification() {
+    val verificationId = otpVerificationId ?: run {
+      errorMsg = "Request an SMS verification code first."
+      return
+    }
+    errorMsg = null
+    infoMsg = null
+    isLoading = true
+    scope.launch {
+      val loginRes =
+        AdminAuthClient.verifyPhoneOtpAndLogin(
+          phoneNumber = adminPhoneNumber,
+          verificationId = verificationId,
+          smsCode = otpCode,
+        )
+      handleAdminAuthResult(loginRes)
+    }
+  }
+
+  fun submitAdminPasswordLogin() {
+    errorMsg = null
+    infoMsg = null
+    isLoading = true
+    scope.launch {
+      val result =
+        AdminAuthClient.loginWithPhoneAndPassword(
+          phoneNumber = adminPhoneNumber,
+          password = adminPassword,
+        )
+      handleAdminAuthResult(result)
     }
   }
 
@@ -541,7 +615,7 @@ fun LoginScreen(
               }
             } else {
               Text(
-                "Enter your owner administrator username and password. Public administrator sign-up is permanently disabled.",
+                "Enter your authorized owner administrator phone number and complete SMS OTP or password verification. Public administrator sign-up is permanently disabled.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -549,80 +623,189 @@ fun LoginScreen(
               Spacer(modifier = Modifier.height(16.dp))
 
               OutlinedTextField(
-                value = adminUsername,
+                value = adminPhoneNumber,
                 onValueChange = {
-                  adminUsername = it
+                  adminPhoneNumber = it
                   errorMsg = null
                 },
-                label = { Text("Administrator Username") },
-                placeholder = { Text("Enter username") },
-                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                label = { Text("Administrator Phone Number") },
+                placeholder = { Text("07031677024 or +2347031677024") },
+                leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
                 singleLine = true,
                 enabled = !isLoading,
                 keyboardOptions =
                   KeyboardOptions(
-                    keyboardType = KeyboardType.Text,
+                    keyboardType = KeyboardType.Phone,
                     imeAction = ImeAction.Next,
                   ),
-                modifier = Modifier.fillMaxWidth().testTag("admin_username_input"),
+                modifier = Modifier.fillMaxWidth().testTag("admin_phone_input"),
               )
               Spacer(modifier = Modifier.height(12.dp))
 
-              OutlinedTextField(
-                value = adminPassword,
-                onValueChange = {
-                  adminPassword = it
-                  errorMsg = null
-                },
-                label = { Text("Administrator Password") },
-                placeholder = { Text("Enter password") },
-                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                trailingIcon = {
-                  IconButton(
-                    onClick = { showAdminPassword = !showAdminPassword },
-                    modifier = Modifier.testTag("admin_password_toggle"),
-                  ) {
-                    Icon(
-                      imageVector =
-                        if (showAdminPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                      contentDescription =
-                        if (showAdminPassword) "Hide password" else "Show password",
-                    )
-                  }
-                },
-                singleLine = true,
-                enabled = !isLoading,
-                visualTransformation =
-                  if (showAdminPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions =
-                  KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
-                  ),
-                keyboardActions = KeyboardActions(onDone = { if (!isLoading) submitAdminLogin() }),
-                modifier = Modifier.fillMaxWidth().testTag("admin_password_input"),
-              )
-              Spacer(modifier = Modifier.height(18.dp))
-
-              Button(
-                onClick = { submitAdminLogin() },
-                enabled = !isLoading,
-                modifier =
-                  Modifier.fillMaxWidth().height(54.dp).testTag("admin_login_submit_button"),
-                shape = RoundedCornerShape(14.dp),
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                if (isLoading) {
-                  CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    strokeWidth = 2.dp,
+                FilterChip(
+                  selected = adminVerificationMode == 0,
+                  onClick = {
+                    adminVerificationMode = 0
+                    errorMsg = null
+                  },
+                  label = { Text("SMS OTP") },
+                  leadingIcon = { Icon(Icons.Filled.Sms, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  enabled = !isLoading,
+                  modifier = Modifier.weight(1f).testTag("admin_mode_otp_chip"),
+                )
+                FilterChip(
+                  selected = adminVerificationMode == 1,
+                  onClick = {
+                    adminVerificationMode = 1
+                    errorMsg = null
+                    infoMsg = null
+                  },
+                  label = { Text("Owner Password") },
+                  leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  enabled = !isLoading,
+                  modifier = Modifier.weight(1f).testTag("admin_mode_password_chip"),
+                )
+              }
+              Spacer(modifier = Modifier.height(12.dp))
+
+              if (adminVerificationMode == 0) {
+                if (otpVerificationId != null) {
+                  OutlinedTextField(
+                    value = otpCode,
+                    onValueChange = { next ->
+                      otpCode = next.filter { it.isDigit() }.take(8)
+                      errorMsg = null
+                    },
+                    label = { Text("SMS Verification Code (OTP)") },
+                    placeholder = { Text("Enter 6-digit code") },
+                    leadingIcon = { Icon(Icons.Filled.Sms, contentDescription = null) },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    keyboardOptions =
+                      KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done,
+                      ),
+                    keyboardActions =
+                      KeyboardActions(onDone = { if (!isLoading) submitAdminOtpVerification() }),
+                    modifier = Modifier.fillMaxWidth().testTag("admin_otp_input"),
                   )
-                  Spacer(modifier = Modifier.width(10.dp))
-                  Text("Signing In...")
+                  Spacer(modifier = Modifier.height(14.dp))
+
+                  Button(
+                    onClick = { submitAdminOtpVerification() },
+                    enabled = !isLoading,
+                    modifier =
+                      Modifier.fillMaxWidth().height(54.dp).testTag("admin_verify_otp_button"),
+                    shape = RoundedCornerShape(14.dp),
+                  ) {
+                    if (isLoading) {
+                      CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                      )
+                      Spacer(modifier = Modifier.width(10.dp))
+                      Text("Verifying OTP...")
+                    } else {
+                      Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
+                      Spacer(modifier = Modifier.width(8.dp))
+                      Text("Verify OTP & Sign In", style = MaterialTheme.typography.labelLarge)
+                    }
+                  }
+                  Spacer(modifier = Modifier.height(6.dp))
+                  TextButton(
+                    onClick = { requestAdminSmsOtp(forceResend = true) },
+                    enabled = !isLoading,
+                    modifier = Modifier.testTag("admin_resend_otp_button"),
+                  ) {
+                    Text("Resend SMS Verification Code")
+                  }
                 } else {
-                  Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Text("Sign In", style = MaterialTheme.typography.labelLarge)
+                  Button(
+                    onClick = { requestAdminSmsOtp(forceResend = false) },
+                    enabled = !isLoading,
+                    modifier =
+                      Modifier.fillMaxWidth().height(54.dp).testTag("admin_send_otp_button"),
+                    shape = RoundedCornerShape(14.dp),
+                  ) {
+                    if (isLoading) {
+                      CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                      )
+                      Spacer(modifier = Modifier.width(10.dp))
+                      Text("Sending OTP...")
+                    } else {
+                      Icon(Icons.Filled.Sms, contentDescription = null)
+                      Spacer(modifier = Modifier.width(8.dp))
+                      Text("Send SMS Verification Code", style = MaterialTheme.typography.labelLarge)
+                    }
+                  }
+                }
+              } else {
+                OutlinedTextField(
+                  value = adminPassword,
+                  onValueChange = {
+                    adminPassword = it
+                    errorMsg = null
+                  },
+                  label = { Text("Owner Administrator Password") },
+                  placeholder = { Text("Enter owner password") },
+                  leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                  trailingIcon = {
+                    IconButton(
+                      onClick = { showAdminPassword = !showAdminPassword },
+                      modifier = Modifier.testTag("admin_password_toggle"),
+                    ) {
+                      Icon(
+                        imageVector =
+                          if (showAdminPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription =
+                          if (showAdminPassword) "Hide password" else "Show password",
+                      )
+                    }
+                  },
+                  singleLine = true,
+                  enabled = !isLoading,
+                  visualTransformation =
+                    if (showAdminPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                  keyboardOptions =
+                    KeyboardOptions(
+                      keyboardType = KeyboardType.Password,
+                      imeAction = ImeAction.Done,
+                    ),
+                  keyboardActions =
+                    KeyboardActions(onDone = { if (!isLoading) submitAdminPasswordLogin() }),
+                  modifier = Modifier.fillMaxWidth().testTag("admin_password_input"),
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Button(
+                  onClick = { submitAdminPasswordLogin() },
+                  enabled = !isLoading,
+                  modifier =
+                    Modifier.fillMaxWidth().height(54.dp).testTag("admin_login_submit_button"),
+                  shape = RoundedCornerShape(14.dp),
+                ) {
+                  if (isLoading) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(22.dp),
+                      color = MaterialTheme.colorScheme.onPrimary,
+                      strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Signing In...")
+                  } else {
+                    Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sign In", style = MaterialTheme.typography.labelLarge)
+                  }
                 }
               }
             }
@@ -911,7 +1094,7 @@ fun AccountRecoveryScreen(onBack: () -> Unit) {
                           confirmPassword = ""
                           generatedRecoveryKey = key
                           statusMessage =
-                            "Initial password configured for username '${JyCatalogDefaults.ADMIN_USERNAME}'. Save your recovery key securely."
+                            "Initial password configured for owner phone '${JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL}'. Save your recovery key securely."
                         },
                         onFailure = { err ->
                           errorMessage = err.localizedMessage ?: "Initial setup unavailable."

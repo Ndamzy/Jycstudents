@@ -16,7 +16,8 @@ data class InstitutionSettings(
   val whatsappNumber: String = JyCatalogDefaults.OFFICIAL_PRIMARY_PHONE,
   val email: String = JyCatalogDefaults.OFFICIAL_EMAIL,
   val website: String = JyCatalogDefaults.OFFICIAL_WEBSITE,
-  val physicalAddress: String = JyCatalogDefaults.OFFICIAL_ADDRESS,
+  val physicalAddress: String = JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS,
+  val branchOfficeAddress: String = JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS,
   val opayBankName: String = JyCatalogDefaults.OFFICIAL_OPAY_BANK,
   val opayAccountName: String = JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NAME,
   val opayAccountNumber: String = JyCatalogDefaults.OFFICIAL_OPAY_ACCOUNT_NUMBER,
@@ -356,10 +357,55 @@ object JyCatalogDefaults {
   const val SINGLE_ADMIN_UID = "msUb7EcbUye0HyBqCNMe7FCIKvA3"
   const val SINGLE_ADMIN_ROLE_LABEL = "Single Owner Administrator"
   const val OWNER_ADMIN_EMAIL = "joshua.dangana@gmail.com"
-  const val ADMIN_USERNAME = "jyadmin"
+  const val OWNER_ADMIN_PHONE_LOCAL = "07031677024"
+  const val OWNER_ADMIN_PHONE_E164 = "+2347031677024"
   const val ADMIN_CLAIM_KEY = "jySingleAdmin"
   const val REQUIRED_ADMIN_ROLE = "admin"
   const val ADMIN_SIGN_IN_PROVIDER = "custom"
+
+  private val NIGERIAN_MOBILE_NATIONAL_REGEX = Regex("^[789][01]\\d{8}$")
+  private val ALLOWED_PHONE_CHARS_REGEX = Regex("^[+\\d\\s()\\-\\.]+$")
+  private val PHONE_SEPARATORS_REGEX = Regex("[\\s()\\-\\.]")
+  private val DIGITS_ONLY_REGEX = Regex("^\\d+$")
+
+  fun normalizeNigerianAdminPhone(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || !ALLOWED_PHONE_CHARS_REGEX.matches(trimmed)) return null
+    val stripped = trimmed.replace(PHONE_SEPARATORS_REGEX, "")
+    val digits =
+      when {
+        stripped.startsWith("+") -> stripped.substring(1)
+        stripped.startsWith("00234") -> "234" + stripped.substring(5)
+        else -> stripped
+      }
+    if (!DIGITS_ONLY_REGEX.matches(digits)) return null
+
+    val national =
+      when {
+        digits.startsWith("2340") && digits.length == 14 -> digits.substring(4)
+        digits.startsWith("234") && digits.length == 13 -> digits.substring(3)
+        digits.startsWith("0") && digits.length == 11 -> digits.substring(1)
+        digits.length == 10 && NIGERIAN_MOBILE_NATIONAL_REGEX.matches(digits) -> digits
+        else -> return null
+      }
+
+    if (!NIGERIAN_MOBILE_NATIONAL_REGEX.matches(national)) return null
+    return "+234$national"
+  }
+
+  fun formatNigerianLocalPhone(phone: String?): String? {
+    val normalized = normalizeNigerianAdminPhone(phone) ?: return null
+    return "0" + normalized.substring(4)
+  }
+
+  fun isAuthorizedAdminPhone(raw: String?): Boolean {
+    val normalized = normalizeNigerianAdminPhone(raw) ?: return false
+    return java.security.MessageDigest.isEqual(
+      normalized.toByteArray(Charsets.UTF_8),
+      OWNER_ADMIN_PHONE_E164.toByteArray(Charsets.UTF_8),
+    )
+  }
 
   fun isOwnerAdminIdentity(
     uid: String,
@@ -393,8 +439,13 @@ object JyCatalogDefaults {
   const val OFFICIAL_WHATSAPP_WA_ME = "https://wa.me/2348156879310"
   const val OFFICIAL_EMAIL = "jycomputers2019@gmail.com"
   const val OFFICIAL_WEBSITE = "www.jy-computers.com"
-  const val OFFICIAL_ADDRESS =
-    "Shop 4, Maiangwa Street, Dagbana, Jikwoyi Phase 3 Extension, FCT Abuja, Nigeria."
+  const val OFFICIAL_HEAD_OFFICE_LABEL = "HEAD OFFICE – FCT ABUJA"
+  const val OFFICIAL_HEAD_OFFICE_ADDRESS =
+    "Shop 4, Maiangwa Street, Dagbana, Jikwoyi Phase 3 Extension, FCT Abuja."
+  const val OFFICIAL_BRANCH_OFFICE_LABEL = "BRANCH OFFICE – NASARAWA STATE"
+  const val OFFICIAL_BRANCH_OFFICE_ADDRESS =
+    "Shop 1, Down Floor, By Transformer, Old Dagbadna, Karu, Nasarawa State."
+  const val OFFICIAL_ADDRESS = OFFICIAL_HEAD_OFFICE_ADDRESS
   const val OFFICIAL_SLOGAN = "Your Trusted Partner for ICT Excellence."
 
   const val OFFICIAL_OPAY_ACCOUNT_NAME = "Jy-computers"

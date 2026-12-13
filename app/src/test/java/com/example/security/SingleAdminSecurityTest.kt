@@ -37,10 +37,12 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Single-Owner Administrator security verification suite covering JY-COMPUTERS Username + Password
- * (`jyadmin`) authentication, server-minted Firebase Custom Tokens carrying `{ jySingleAdmin: true, role: "admin" }`,
- * fail-closed backend verification, single-administrator pinning (`msUb7EcbUye0HyBqCNMe7FCIKvA3`),
- * rejection of student/Google/legacy-superadmin sessions, PaymentGatewayClient Bearer auth, and strict Firestore rules.
+ * Single-Owner Administrator security verification suite covering JY-COMPUTERS Owner Phone
+ * (`07031677024` / `+2347031677024`) authentication via SMS OTP / password, server-minted Firebase
+ * Custom Tokens carrying `{ jySingleAdmin: true, role: "admin" }`, fail-closed backend verification,
+ * single-administrator pinning (`msUb7EcbUye0HyBqCNMe7FCIKvA3`), rejection of `jyadmin` / other
+ * phone numbers / student / Google / legacy-superadmin sessions, PaymentGatewayClient Bearer auth,
+ * and strict Firestore rules.
  */
 class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
 
@@ -54,24 +56,41 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     AdminAuthClient.logout(auth)
   }
 
-  // TEST 1: Fail-closed defaults, endpoint validation, and full username/password + Custom Token login flow
+  // TEST 1: Fail-closed defaults, endpoint validation, and full owner phone (OTP token & password) + Custom Token login flow
   @Test
   fun test1_validAdminLoginWithCustomTokenAndClaims_grantsVerifiedOwnerAccess() = runBlocking {
     assertFalse(AdminAuthClient.isBackendEndpointConfigured(""))
     assertFalse(AdminAuthClient.isBackendEndpointConfigured("MY_ADMIN_AUTH_ENDPOINT_URL"))
     assertFalse(AdminAuthClient.isBackendEndpointConfigured("http://admin.jycomputers.com"))
     assertTrue(AdminAuthClient.isBackendEndpointConfigured("https://admin.jycomputers.com"))
+    assertTrue(AdminAuthClient.isBackendEndpointConfigured("https://admin.jycomputers.com/admin/login"))
     assertTrue(AdminAuthClient.isBackendEndpointConfigured("http://127.0.0.1:8080"))
 
-    // Blank credentials fail locally without hitting backend
+    // Blank credentials, legacy username, and non-owner phone fail locally without hitting backend
     val blankAttempt =
-      AdminAuthClient.loginWithUsernameAndPassword(
-        username = "   ",
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = "   ",
         password = "",
         firebaseAuth = auth,
         explicitEndpointOverride = "https://admin-auth.test.invalid",
       )
     assertTrue("Blank credentials must return Failed", blankAttempt is AdminAuthResult.Failed)
+    val legacyAttempt =
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = "jyadmin",
+        password = "StrongOwnerPass!2026",
+        firebaseAuth = auth,
+        explicitEndpointOverride = "https://admin-auth.test.invalid",
+      )
+    assertTrue("Legacy jyadmin username must return Failed", legacyAttempt is AdminAuthResult.Failed)
+    val otherPhoneAttempt =
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = "08031234567",
+        password = "StrongOwnerPass!2026",
+        firebaseAuth = auth,
+        explicitEndpointOverride = "https://admin-auth.test.invalid",
+      )
+    assertTrue("Non-owner phone must return Failed", otherPhoneAttempt is AdminAuthResult.Failed)
     assertFalse(AdminAuthClient.hasActiveSession())
 
     // Without active backend/debug session, pinned custom token alone fails closed on client
@@ -111,7 +130,8 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
                   JSONObject()
                     .put("authenticated", true)
                     .put("uid", JyCatalogDefaults.SINGLE_ADMIN_UID)
-                    .put("username", JyCatalogDefaults.ADMIN_USERNAME)
+                    .put("phoneNumber", JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL)
+                    .put("phoneNumberE164", JyCatalogDefaults.OWNER_ADMIN_PHONE_E164)
                     .put("customToken", validCustomToken)
                     .put("sessionToken", "mock_admin_sess_1")
                     .put("csrfToken", "csrf_admin_1")
@@ -135,16 +155,31 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     AdminAuthClient.endpointOverride = "https://admin-auth.test.invalid"
     AdminAuthClient.httpClientOverride = mockClient
 
+    val otpLoginRes =
+      withTimeout(TIMEOUT_MS) {
+        AdminAuthClient.loginWithPhoneAndOtpToken(
+          phoneNumber = JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL,
+          phoneIdToken = "verified-firebase-phone-id-token",
+          firebaseAuth = auth,
+        )
+      }
+    assertTrue("Expected Success from phone OTP admin login, got $otpLoginRes", otpLoginRes is AdminAuthResult.Success)
+    assertEquals(JyCatalogDefaults.OWNER_ADMIN_PHONE_E164, capturedLoginJson?.optString("phoneNumber"))
+    assertEquals("verified-firebase-phone-id-token", capturedLoginJson?.optString("phoneIdToken"))
+    assertEquals(JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL, (otpLoginRes as AdminAuthResult.Success).phoneNumber)
+
+    AdminAuthClient.logout(firebaseAuth = auth)
+
     val loginRes =
       withTimeout(TIMEOUT_MS) {
-        AdminAuthClient.loginWithUsernameAndPassword(
-          username = JyCatalogDefaults.ADMIN_USERNAME,
+        AdminAuthClient.loginWithPhoneAndPassword(
+          phoneNumber = JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL,
           password = "StrongOwnerPass!2026",
           firebaseAuth = auth,
         )
       }
     assertTrue("Expected Success from custom-token admin login, got $loginRes", loginRes is AdminAuthResult.Success)
-    assertEquals(JyCatalogDefaults.ADMIN_USERNAME, capturedLoginJson?.optString("username"))
+    assertEquals(JyCatalogDefaults.OWNER_ADMIN_PHONE_E164, capturedLoginJson?.optString("phoneNumber"))
     assertTrue(capturedLoginJson?.has("deviceInfo") == true)
     assertFalse(capturedLoginJson?.optJSONObject("deviceInfo")?.has("password") == true)
     assertTrue(AdminAuthClient.hasActiveSession())
@@ -170,7 +205,7 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     )
   }
 
-  // TEST 1B: Invalid password, wrong username, lockout (429), and unprovisioned backend (503) fail closed
+  // TEST 1B: Invalid password, unauthorized phone, lockout (429), and unprovisioned backend (503) fail closed
   @Test
   fun test1b_invalidCredentialsLockoutAndSetupRequired_failClosed() = runBlocking {
     var mode = "invalid"
@@ -180,7 +215,7 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
           val req = chain.request()
           val (code, bodyJson) =
             when (mode) {
-              "invalid" -> 401 to """{"error":"Invalid administrator username or password."}"""
+              "invalid" -> 401 to """{"error":"Invalid administrator phone number or verification credentials."}"""
               "locked" -> 429 to """{"error":"Too many failed login attempts.","retryAfterSeconds":900}"""
               "setup" -> 503 to """{"error":"Administrator credentials have not been provisioned yet."}"""
               else -> 500 to """{"error":"Internal error"}"""
@@ -199,20 +234,23 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     AdminAuthClient.httpClientOverride = mockClient
 
     val wrongPass =
-      AdminAuthClient.loginWithUsernameAndPassword(
-        username = JyCatalogDefaults.ADMIN_USERNAME,
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL,
         password = "WrongPassword123!",
         firebaseAuth = auth,
       )
     assertTrue("Expected Failed on 401, got $wrongPass", wrongPass is AdminAuthResult.Failed)
-    assertEquals("Invalid administrator username or password.", (wrongPass as AdminAuthResult.Failed).message)
+    assertEquals(
+      "Invalid administrator phone number or verification credentials.",
+      (wrongPass as AdminAuthResult.Failed).message,
+    )
     assertFalse(AdminAuthClient.hasActiveSession())
     assertNull(auth.currentUser)
 
     mode = "locked"
     val locked =
-      AdminAuthClient.loginWithUsernameAndPassword(
-        username = "otheruser",
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = JyCatalogDefaults.OWNER_ADMIN_PHONE_E164,
         password = "WrongPassword123!",
         firebaseAuth = auth,
       )
@@ -221,8 +259,8 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
 
     mode = "setup"
     val setup =
-      AdminAuthClient.loginWithUsernameAndPassword(
-        username = JyCatalogDefaults.ADMIN_USERNAME,
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL,
         password = "StrongOwnerPass!2026",
         firebaseAuth = auth,
       )
@@ -768,8 +806,8 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
       AdminAuthClient.syncDirectFirebaseSession(firebaseAuth = auth),
     )
     val outageLogin =
-      AdminAuthClient.loginWithUsernameAndPassword(
-        username = JyCatalogDefaults.ADMIN_USERNAME,
+      AdminAuthClient.loginWithPhoneAndPassword(
+        phoneNumber = JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL,
         password = "StrongOwnerPass!2026",
         firebaseAuth = auth,
       )

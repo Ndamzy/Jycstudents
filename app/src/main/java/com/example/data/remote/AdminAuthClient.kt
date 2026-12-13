@@ -1,19 +1,29 @@
 package com.example.data.remote
 
+import android.app.Activity
 import android.os.Build
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import com.example.data.model.JyCatalogDefaults
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseException
+import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
 import java.io.IOException
 import java.net.URI
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -40,7 +50,7 @@ sealed interface AdminAuthResult {
   data class Success(
     val uid: String,
     val expiresAtMs: Long,
-    val username: String = JyCatalogDefaults.ADMIN_USERNAME,
+    val phoneNumber: String = JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL,
   ) : AdminAuthResult
 
   data class SetupRequired(val message: String) : AdminAuthResult
@@ -50,6 +60,17 @@ sealed interface AdminAuthResult {
   data class LockedOut(val message: String, val retryAfterSeconds: Long) : AdminAuthResult
 
   data class Failed(val message: String) : AdminAuthResult
+}
+
+sealed interface PhoneOtpSendResult {
+  data class CodeSent(
+    val verificationId: String,
+    val resendToken: PhoneAuthProvider.ForceResendingToken?,
+  ) : PhoneOtpSendResult
+
+  data class AutoVerifiedCredential(val credential: PhoneAuthCredential) : PhoneOtpSendResult
+
+  data class Failed(val message: String) : PhoneOtpSendResult
 }
 
 object AdminAuthClient {
@@ -77,8 +98,17 @@ object AdminAuthClient {
   private fun isDebugDirectSessionAllowed(): Boolean =
     BuildConfig.DEBUG && allowDebugDirectSessionForTests
 
-  private fun effectiveEndpoint(override: String? = null): String =
-    (override ?: endpointOverride ?: BuildConfig.ADMIN_AUTH_ENDPOINT_URL).trim().trimEnd('/')
+  private fun effectiveEndpoint(override: String? = null): String {
+    var raw = (override ?: endpointOverride ?: BuildConfig.ADMIN_AUTH_ENDPOINT_URL).trim().trimEnd('/')
+    val knownSuffixes = listOf("/admin/login", "/admin/verify", "/admin/recover", "/admin/setup", "/health")
+    for (suffix in knownSuffixes) {
+      if (raw.lowercase().endsWith(suffix)) {
+        raw = raw.dropLast(suffix.length).trimEnd('/')
+        break
+      }
+    }
+    return raw
+  }
 
   private fun effectiveHttpClient(): OkHttpClient = httpClientOverride ?: httpClient
 
@@ -168,22 +198,247 @@ object AdminAuthClient {
     }
 
   /**
-   * Authenticates the single owner administrator via username (`jyadmin`) and password against the
-   * backend server, then completes Firebase Authentication using the server-minted Custom Token
-   * carrying `{ jySingleAdmin: true, role: "admin" }`.
-   *
-   * Never logs passwords, hashes, or custom tokens.
+   * Sends a Firebase Phone Auth SMS OTP strictly to the single pinned owner phone number
+   * (`07031677024` / `+2347031677024`). Fails closed if the backend HTTPS endpoint is not
+   * configured or if any other phone number is entered.
    */
-  suspend fun loginWithUsernameAndPassword(
-    username: String,
+  suspend fun requestOwnerPhoneOtp(
+    phoneNumber: String,
+    activity: Activity?,
+    resendToken: PhoneAuthProvider.ForceResendingToken? = null,
+    firebaseAuth: FirebaseAuth? = null,
+    explicitEndpointOverride: String? = null,
+  ): PhoneOtpSendResult {
+    val normalized = JyCatalogDefaults.normalizeNigerianAdminPhone(phoneNumber)
+    if (normalized == null || !JyCatalogDefaults.isAuthorizedAdminPhone(normalized)) {
+      return PhoneOtpSendResult.Failed(
+        "Access denied. Enter the authorized owner administrator phone number."
+      )
+    }
+    if (!isBackendEndpointConfigured(explicitEndpointOverride)) {
+      return PhoneOtpSendResult.Failed(
+        "Administrator authentication backend (ADMIN_AUTH_ENDPOINT_URL) is not configured with HTTPS. Access is blocked in fail-closed mode."
+      )
+    }
+    if (activity == null) {
+      return PhoneOtpSendResult.Failed(
+        "Unable to launch phone verification from this screen context."
+      )
+    }
+
+    return withContext(Dispatchers.Main) {
+      val authInstance = firebaseAuth ?: Firebase.auth
+      suspendCancellableCoroutine<PhoneOtpSendResult> { cont ->
+        val callbacks =
+          object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+              if (cont.isActive) {
+                cont.resume(PhoneOtpSendResult.AutoVerifiedCredential(credential))
+              }
+            }
+
+            override fun onVerificationFailed(e: FirebaseException) {
+              if (!cont.isActive) return
+              val message =
+                when (e) {
+                  is FirebaseTooManyRequestsException ->
+                    "Too many SMS verification requests. Wait a moment or use Owner Password."
+                  is FirebaseAuthException ->
+                    e.localizedMessage
+                      ?: "Phone verification unavailable (${e.errorCode}). You can also sign in with Owner Password."
+                  else ->
+                    e.localizedMessage
+                      ?: "Phone verification failed. Check network connection or use Owner Password."
+                }
+              cont.resume(PhoneOtpSendResult.Failed(message))
+            }
+
+            override fun onCodeSent(
+              verificationId: String,
+              token: PhoneAuthProvider.ForceResendingToken,
+            ) {
+              if (cont.isActive) {
+                cont.resume(PhoneOtpSendResult.CodeSent(verificationId, token))
+              }
+            }
+          }
+
+        val optionsBuilder =
+          PhoneAuthOptions.newBuilder(authInstance)
+            .setPhoneNumber(JyCatalogDefaults.OWNER_ADMIN_PHONE_E164)
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(activity)
+            .setCallbacks(callbacks)
+        if (resendToken != null) {
+          optionsBuilder.setForceResendingToken(resendToken)
+        }
+        PhoneAuthProvider.verifyPhoneNumber(optionsBuilder.build())
+      }
+    }
+  }
+
+  /**
+   * Verifies a 6-digit SMS OTP code for the exclusive owner phone (`07031677024`), exchanges the
+   * Firebase Phone ID token against `POST /admin/login`, and signs in using the server-minted
+   * Custom Token carrying `{ jySingleAdmin: true, role: "admin" }`.
+   */
+  suspend fun verifyPhoneOtpAndLogin(
+    phoneNumber: String,
+    verificationId: String,
+    smsCode: String,
+    firebaseAuth: FirebaseAuth? = null,
+    explicitEndpointOverride: String? = null,
+  ): AdminAuthResult {
+    if (!JyCatalogDefaults.isAuthorizedAdminPhone(phoneNumber)) {
+      return AdminAuthResult.Failed("Access denied. Invalid administrator phone number.")
+    }
+    val cleanCode = smsCode.trim()
+    if (verificationId.isBlank() || cleanCode.length !in 4..8 || !cleanCode.all { it.isDigit() }) {
+      return AdminAuthResult.Failed("Enter a valid SMS verification code.")
+    }
+    val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
+    return verifyPhoneCredentialAndLogin(
+      phoneNumber = phoneNumber,
+      credential = credential,
+      firebaseAuth = firebaseAuth,
+      explicitEndpointOverride = explicitEndpointOverride,
+    )
+  }
+
+  /**
+   * Completes Firebase Phone credential verification without leaving a raw `phone`-provider session
+   * active: obtains a short-lived Phone Firebase ID token, signs out the temporary phone session,
+   * and delegates to the backend to mint a Custom Token for the pinned owner UID.
+   */
+  suspend fun verifyPhoneCredentialAndLogin(
+    phoneNumber: String,
+    credential: PhoneAuthCredential,
+    firebaseAuth: FirebaseAuth? = null,
+    explicitEndpointOverride: String? = null,
+  ): AdminAuthResult =
+    withContext(Dispatchers.IO) {
+      val normalized = JyCatalogDefaults.normalizeNigerianAdminPhone(phoneNumber)
+      if (normalized == null || !JyCatalogDefaults.isAuthorizedAdminPhone(normalized)) {
+        return@withContext AdminAuthResult.Failed(
+          "Access denied. Invalid administrator phone number."
+        )
+      }
+      if (!isBackendEndpointConfigured(explicitEndpointOverride)) {
+        return@withContext AdminAuthResult.ServiceUnavailable(
+          "Administrator authentication backend (ADMIN_AUTH_ENDPOINT_URL) is not configured with HTTPS. Access is blocked in fail-closed mode."
+        )
+      }
+
+      val authInstance = firebaseAuth ?: Firebase.auth
+      _loginInProgress.value = true
+      try {
+        val phoneAuthResult = authInstance.signInWithCredential(credential).await()
+        val phoneUser = phoneAuthResult.user ?: authInstance.currentUser
+        val verifiedPhone = phoneUser?.phoneNumber
+        if (!JyCatalogDefaults.isAuthorizedAdminPhone(verifiedPhone)) {
+          runCatching { authInstance.signOut() }
+          return@withContext AdminAuthResult.Failed(
+            "Access denied. Verified phone number is not authorized for administrator access."
+          )
+        }
+        val phoneIdToken = phoneUser?.getIdToken(true)?.await()?.token.orEmpty()
+        runCatching { authInstance.signOut() }
+        if (phoneIdToken.isBlank()) {
+          return@withContext AdminAuthResult.Failed("Unable to verify phone authentication token.")
+        }
+        performBackendAdminLogin(
+          normalizedPhoneE164 = normalized,
+          password = null,
+          phoneIdToken = phoneIdToken,
+          firebaseAuth = authInstance,
+          explicitEndpointOverride = explicitEndpointOverride,
+        )
+      } catch (_: IOException) {
+        runCatching { authInstance.signOut() }
+        _sessionState.value = AdminSessionState()
+        AdminAuthResult.ServiceUnavailable(
+          "Unable to reach administrator authentication server. Check network connectivity."
+        )
+      } catch (_: FirebaseAuthException) {
+        runCatching { authInstance.signOut() }
+        _sessionState.value = AdminSessionState()
+        AdminAuthResult.Failed("Invalid or expired SMS verification code. Request a new code and try again.")
+      } catch (_: Exception) {
+        runCatching { authInstance.signOut() }
+        _sessionState.value = AdminSessionState()
+        AdminAuthResult.Failed("Phone verification failed. Please request a new code and try again.")
+      } finally {
+        _loginInProgress.value = false
+      }
+    }
+
+  /**
+   * Authenticates the single owner administrator via verified Firebase Phone OTP ID token and the
+   * pinned owner phone number against `POST /admin/login`.
+   */
+  suspend fun loginWithPhoneAndOtpToken(
+    phoneNumber: String,
+    phoneIdToken: String,
+    firebaseAuth: FirebaseAuth? = null,
+    explicitEndpointOverride: String? = null,
+  ): AdminAuthResult =
+    withContext(Dispatchers.IO) {
+      val normalized = JyCatalogDefaults.normalizeNigerianAdminPhone(phoneNumber)
+      if (normalized == null || !JyCatalogDefaults.isAuthorizedAdminPhone(normalized) || phoneIdToken.isBlank()) {
+        return@withContext AdminAuthResult.Failed(
+          "Invalid administrator phone number or verification token."
+        )
+      }
+      performBackendAdminLogin(
+        normalizedPhoneE164 = normalized,
+        password = null,
+        phoneIdToken = phoneIdToken.trim(),
+        firebaseAuth = firebaseAuth,
+        explicitEndpointOverride = explicitEndpointOverride,
+      )
+    }
+
+  /**
+   * Authenticates the single owner administrator via owner phone number (`07031677024` /
+   * `+2347031677024`) and password against `POST /admin/login`, then completes Firebase
+   * Authentication using the server-minted Custom Token carrying `{ jySingleAdmin: true, role: "admin" }`.
+   *
+   * Never accepts phone number alone without password or verified OTP proof, and never logs secrets.
+   */
+  suspend fun loginWithPhoneAndPassword(
+    phoneNumber: String,
     password: String,
     firebaseAuth: FirebaseAuth? = null,
     explicitEndpointOverride: String? = null,
   ): AdminAuthResult =
     withContext(Dispatchers.IO) {
-      val trimmedUser = username.trim()
-      if (trimmedUser.isBlank() || password.isBlank()) {
-        return@withContext AdminAuthResult.Failed("Invalid administrator username or password.")
+      val normalized = JyCatalogDefaults.normalizeNigerianAdminPhone(phoneNumber)
+      if (normalized == null || !JyCatalogDefaults.isAuthorizedAdminPhone(normalized) || password.isBlank()) {
+        return@withContext AdminAuthResult.Failed(
+          "Invalid administrator phone number or verification credentials."
+        )
+      }
+      performBackendAdminLogin(
+        normalizedPhoneE164 = normalized,
+        password = password,
+        phoneIdToken = null,
+        firebaseAuth = firebaseAuth,
+        explicitEndpointOverride = explicitEndpointOverride,
+      )
+    }
+
+  private suspend fun performBackendAdminLogin(
+    normalizedPhoneE164: String,
+    password: String?,
+    phoneIdToken: String?,
+    firebaseAuth: FirebaseAuth? = null,
+    explicitEndpointOverride: String? = null,
+  ): AdminAuthResult =
+    withContext(Dispatchers.IO) {
+      if (password.isNullOrBlank() && phoneIdToken.isNullOrBlank()) {
+        return@withContext AdminAuthResult.Failed(
+          "Verification via SMS OTP or owner password is required."
+        )
       }
       if (!isBackendEndpointConfigured(explicitEndpointOverride)) {
         return@withContext AdminAuthResult.ServiceUnavailable(
@@ -197,8 +452,13 @@ object AdminAuthClient {
         val endpoint = effectiveEndpoint(explicitEndpointOverride)
         val payload =
           JSONObject().apply {
-            put("username", trimmedUser)
-            put("password", password)
+            put("phoneNumber", normalizedPhoneE164)
+            if (!phoneIdToken.isNullOrBlank()) {
+              put("phoneIdToken", phoneIdToken)
+            }
+            if (!password.isNullOrBlank()) {
+              put("password", password)
+            }
             put("deviceInfo", collectSafeDeviceInfo())
           }
         val request =
@@ -264,10 +524,14 @@ object AdminAuthClient {
               sessionVersion = json.optInt("sessionVersion", 1),
               authenticated = true,
             )
+          val returnedLocalPhone =
+            JyCatalogDefaults.formatNigerianLocalPhone(
+              json.optString("phoneNumberE164").ifBlank { json.optString("phoneNumber") }
+            ) ?: JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL
           return@withContext AdminAuthResult.Success(
             uid = signedInUser.uid,
             expiresAtMs = expiresAtMs,
-            username = json.optString("username", JyCatalogDefaults.ADMIN_USERNAME),
+            phoneNumber = returnedLocalPhone,
           )
         }
 
@@ -283,7 +547,7 @@ object AdminAuthClient {
         if (statusCode == 503 && bodyText.contains("provisioned", ignoreCase = true)) {
           return@withContext AdminAuthResult.SetupRequired(
             json?.optString("error").orEmpty().ifBlank {
-              "Administrator password is not configured on the backend yet. Use Owner Password Recovery & Setup to initialize it."
+              "Administrator password is not configured on the backend yet. Use SMS OTP login or Owner Password Recovery & Setup."
             }
           )
         }
@@ -298,7 +562,7 @@ object AdminAuthClient {
 
         return@withContext AdminAuthResult.Failed(
           json?.optString("error").orEmpty().ifBlank {
-            "Invalid administrator username or password."
+            "Invalid administrator phone number or verification credentials."
           }
         )
       } catch (_: IOException) {
@@ -317,7 +581,7 @@ object AdminAuthClient {
 
   /**
    * Resets the owner administrator password on the backend after verifying either the owner's
-   * Google Firebase ID token or a server recovery key. Never accepts username alone.
+   * Google Firebase ID token or a server recovery key. Never accepts phone number alone.
    */
   suspend fun recoverAdminPassword(
     newPassword: String,

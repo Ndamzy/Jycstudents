@@ -1,7 +1,12 @@
 package com.example.security
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -31,7 +36,7 @@ class SingleAdminUiSecurityTest {
   val composeTestRule = createComposeRule()
 
   @Test
-  fun loginScreen_rendersUsernamePasswordAdminTabAndStudentGoogleTab() {
+  fun loginScreen_rendersOwnerPhoneAdminTabAndStudentGoogleTab() {
     composeTestRule.setContent {
       JyComputersTheme {
         LoginScreen(
@@ -43,10 +48,10 @@ class SingleAdminUiSecurityTest {
     }
     composeTestRule.waitForIdle()
 
-    // Student tab keeps Student Google Sign-In
+    // Student tab keeps Student Google Sign-In untouched
     composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Student Sign In with Google").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("admin_username_input").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("admin_phone_input").assertDoesNotExist()
     composeTestRule.onNodeWithTag("admin_password_input").assertDoesNotExist()
 
     // Switch to Administrator Login tab
@@ -60,16 +65,30 @@ class SingleAdminUiSecurityTest {
     composeTestRule.onNodeWithText("Register Administrator").assertDoesNotExist()
 
     composeTestRule.onNodeWithText(JyCatalogDefaults.OFFICIAL_SLOGAN).performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("admin_username_input").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("admin_phone_input").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("admin_mode_otp_chip").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("admin_mode_password_chip").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("admin_send_otp_button").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("login_recovery_link").performScrollTo().assertIsDisplayed()
+
+    // Unauthorized phone / legacy username in OTP mode fails closed
+    composeTestRule.onNodeWithTag("admin_phone_input").performScrollTo().performTextInput("08031234567")
+    composeTestRule.onNodeWithTag("admin_send_otp_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      runCatching {
+        composeTestRule.onNodeWithTag("admin_login_error_banner").performScrollTo().assertIsDisplayed()
+        true
+      }.getOrDefault(false)
+    }
+
+    // Switch to Owner Password mode, test password visibility toggle & fail-closed validation
+    composeTestRule.onNodeWithTag("admin_mode_password_chip").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("admin_password_input").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("admin_password_toggle").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("admin_login_submit_button").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("login_recovery_link").performScrollTo().assertIsDisplayed()
-
-    // Password visibility toggle & empty submit validation feedback
     composeTestRule.onNodeWithTag("admin_password_input").performScrollTo().performTextInput("SecretCheck!")
     composeTestRule.onNodeWithTag("admin_password_toggle").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("admin_login_submit_button").performScrollTo().performClick()
     composeTestRule.waitUntil(timeoutMillis = 3000) {
       runCatching {
@@ -77,7 +96,10 @@ class SingleAdminUiSecurityTest {
         true
       }.getOrDefault(false)
     }
-    composeTestRule.onNodeWithText("Invalid administrator username or password.").performScrollTo().assertIsDisplayed()
+    composeTestRule
+      .onNodeWithText("Invalid administrator phone number or verification credentials.")
+      .performScrollTo()
+      .assertIsDisplayed()
   }
 
   @Test
@@ -144,17 +166,19 @@ class SingleAdminUiSecurityTest {
 
     composeTestRule.onNodeWithTag("admin_security_status_card").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Exclusive Owner Authorization").assertIsDisplayed()
-    composeTestRule.onNodeWithText(JyCatalogDefaults.ADMIN_USERNAME).assertIsDisplayed()
+    composeTestRule.onNodeWithText(JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL).assertIsDisplayed()
     composeTestRule.onNodeWithText("jySingleAdmin=true, role=admin").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Backend Credentials + Firebase Custom Token").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Phone OTP / Password + Firebase Custom Token").assertIsDisplayed()
     composeTestRule.onNodeWithTag("admin_totp_security_card").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("admin_head_office_address_input").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("admin_branch_address_input").performScrollTo().assertIsDisplayed()
   }
 
   @Test
   fun ownerReauthenticationRequiredScreen_displaysReasonAndSignOutAction() {
     var signedOut = false
     val reasonText =
-      "Administrator authentication requires signing in via Administrator Login with username '${JyCatalogDefaults.ADMIN_USERNAME}'."
+      "Administrator authentication requires signing in via Administrator Login with owner phone '${JyCatalogDefaults.OWNER_ADMIN_PHONE_LOCAL}'."
     composeTestRule.setContent {
       JyComputersTheme {
         OwnerReauthenticationRequiredScreen(
@@ -189,5 +213,37 @@ class SingleAdminUiSecurityTest {
     composeTestRule.onNodeWithTag("admin_recovery_google_submit_button").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("admin_initial_setup_button").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("open_google_recovery_button").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun businessInfoAndSettings_displayHeadOfficeAbujaAndNasarawaBranch() {
+    val settings = com.example.data.model.InstitutionSettings()
+    composeTestRule.setContent {
+      JyComputersTheme {
+        androidx.compose.foundation.layout.Column(
+          modifier = Modifier.verticalScroll(rememberScrollState())
+        ) {
+          com.example.ui.screens.AboutAndContactCard(settings = settings, onNotify = {})
+          com.example.ui.components.JyBusinessFooter(settings = settings, onNotify = {})
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("about_jy_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("official_contact_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("contact_head_office_block").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("contact_branch_office_block").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("jy_business_footer").performScrollTo().assertIsDisplayed()
+    composeTestRule
+      .onAllNodesWithText(JyCatalogDefaults.OFFICIAL_HEAD_OFFICE_ADDRESS, substring = true)
+      .onFirst()
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeTestRule
+      .onAllNodesWithText(JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS, substring = true)
+      .onFirst()
+      .performScrollTo()
+      .assertIsDisplayed()
   }
 }

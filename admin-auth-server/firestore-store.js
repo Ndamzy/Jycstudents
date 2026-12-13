@@ -463,7 +463,7 @@ function createFirebaseAdminFirestoreStore({ firestoreDb, FieldValue }) {
           eventType: data.eventType || "",
           outcome: data.outcome || "",
           targetUid: data.targetUid || "",
-          usernameMatched: Boolean(data.usernameMatched),
+          identityMatched: Boolean(data.identityMatched ?? data.usernameMatched),
           reason: data.reason || "",
           clientIp: data.clientIp || "",
           deviceInfo: data.deviceInfo || {},
