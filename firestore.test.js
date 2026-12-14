@@ -90,9 +90,21 @@ test("Unauthenticated user: cannot read any protected collection", async () => {
   await assertFails(unauthDb.collection("activity_logs").get());
 });
 
-test("Student registration & PII isolation: Alice creates & updates own profile + directory; Bob cannot read Alice's PII", async () => {
+test("Student registration & PII isolation: direct client create blocked; backend-seeded student updates non-NIN fields + Bob cannot read Alice's PII", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validStudentProfile(ALICE_UID)));
+  // Direct client creation of /users/{uid} by a student bypassing /students/register-nin is strictly blocked
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).set(validStudentProfile(ALICE_UID)));
+
+  // Seed backend-registered student profile via Admin SDK equivalent
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set({
+      ...validStudentProfile(ALICE_UID),
+      ninHmac: "a".repeat(64),
+      ninLast4: "8901",
+      ninVerified: true,
+    });
+  });
+
   await assertSucceeds(aliceDb.collection("directory").doc(ALICE_UID).set({
     userId: ALICE_UID,
     fullName: "Alice Johnson",
@@ -124,13 +136,14 @@ test("Student registration & PII isolation: Alice creates & updates own profile 
   await assertFails(bobDb.collection("users").get());
 });
 
-test("Privilege escalation blocked: student cannot self-assign admin role, approvalStatus, or ghost fields", async () => {
+test("Privilege escalation & NIN tampering blocked: student cannot self-assign admin role, approvalStatus, ghost fields, or modify NIN metadata", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), role: "admin" }));
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), approvalStatus: "approved" }));
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), paymentStatus: "paid" }));
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), courseProgressPercent: 50 }));
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), isVerified: true }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).set({ ...validStudentProfile(ALICE_UID), ninVerified: true }));
 });
 
 test("Owner Custom Token & {jySingleAdmin:true, role:'admin'} checks: rejects missing claims, old superadmin-only claims, non-custom providers, unverified email, and wrong UID/email", async () => {
@@ -319,8 +332,10 @@ test("Single-Administrator Isolation: cannot create 2nd admin, escalate student 
   const adminDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, SINGLE_ADMIN_CLAIMS).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
 
-  // Seed Alice profile
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validStudentProfile(ALICE_UID)));
+  // Seed Alice profile via backend Admin SDK equivalent
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(validStudentProfile(ALICE_UID));
+  });
 
   // Owner Admin CAN write own /admins/{OWNER_ADMIN_UID} directory doc
   await assertSucceeds(
@@ -1130,6 +1145,211 @@ test("Chat Room & Messages Update Immutability: blocks metadata hijacking, membe
     text: "Edited message body",
   }));
 });
+
+test("Server-only student_nin_index, NIN client immutability, legacy student compatibility, and Nasarawa branchOfficeAddress settings", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, SINGLE_ADMIN_CLAIMS).firestore();
+  const fakeHmac = "b".repeat(64);
+
+  // Seed server-only NIN index + legacy Alice student doc (without ninVerified)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("student_nin_index").doc(fakeHmac).set({
+      uid: ALICE_UID,
+      ninLast4: "4321",
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await ctx.firestore().collection("users").doc(ALICE_UID).set(validStudentProfile(ALICE_UID));
+  });
+
+  // Zero client access (read, list, create, update, delete) to /student_nin_index even for Owner Admin
+  await assertFails(unauthDb.collection("student_nin_index").doc(fakeHmac).get());
+  await assertFails(aliceDb.collection("student_nin_index").doc(fakeHmac).get());
+  await assertFails(adminDb.collection("student_nin_index").doc(fakeHmac).get());
+  await assertFails(adminDb.collection("student_nin_index").get());
+  await assertFails(adminDb.collection("student_nin_index").doc("c".repeat(64)).set({ uid: BOB_UID, ninLast4: "1111", active: true }));
+  await assertFails(adminDb.collection("student_nin_index").doc(fakeHmac).delete());
+
+  // Legacy student without ninVerified can still read & update safe profile fields
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).update({
+    residentialAddress: "Shop 4, Maiangwa Street, Dagbana, Jikwoyi Phase 3 Extension, FCT Abuja",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Neither student nor admin can mutate NIN fields directly via client Firestore SDK
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({
+    ninHmac: "d".repeat(64),
+    ninLast4: "9999",
+    ninVerified: true,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(adminDb.collection("users").doc(ALICE_UID).update({
+    ninHmac: "d".repeat(64),
+    ninLast4: "9999",
+    ninVerified: true,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Institution settings supports Abuja Head Office + Nasarawa Branch Office addresses
+  await assertSucceeds(adminDb.collection("settings").doc("institution").set({
+    institutionName: "JY-COMPUTERS",
+    physicalAddress: "Shop 4, Maiangwa Street, Dagbana, Jikwoyi Phase 3 Extension, FCT Abuja.",
+    branchOfficeAddress: "Shop 1, Down Floor, By Transformer, Old Dagbadna, Karu, Nasarawa State.",
+    opayAccountName: "JY-COMPUTERS ENTERPRISE",
+    opayAccountNumber: "8100001122",
+    activeSession: "2026/2027 Session",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(adminDb.collection("settings").doc("institution").set({
+    institutionName: "JY-COMPUTERS",
+    physicalAddress: "Abuja",
+    branchOfficeAddress: "X".repeat(260),
+    opayAccountName: "JY-COMPUTERS ENTERPRISE",
+    opayAccountNumber: "8100001122",
+    activeSession: "2026/2027 Session",
+    updatedAt: serverTimestamp(),
+  }));
+});
+
+test("Training sessions, excused attendance, expanded profile/enrollment/certificate fields, and student schedule immutability", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(OWNER_ADMIN_UID, SINGLE_ADMIN_CLAIMS).firestore();
+
+  const sessionDoc = {
+    label: "MORNING SESSION (9:00 AM – 11:00 AM)",
+    startTime: "9:00 AM",
+    endTime: "11:00 AM",
+    location: "Head Office – FCT Abuja",
+    maxCapacity: 15,
+    daysOfWeek: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+    scheduleSummary: "Mon - Fri • 9:00 AM – 11:00 AM",
+    active: true,
+    notes: "Desktop lab A",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  // Unauthenticated reads and student writes on /training_sessions are blocked
+  await assertFails(unauthDb.collection("training_sessions").get());
+  await assertFails(aliceDb.collection("training_sessions").doc("abuja_morning").set(sessionDoc));
+
+  // Admin can create and update /training_sessions; signed-in student can read them
+  await assertSucceeds(adminDb.collection("training_sessions").doc("abuja_morning").set(sessionDoc));
+  await assertSucceeds(adminDb.collection("training_sessions").doc("abuja_morning").update({
+    maxCapacity: 20,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(aliceDb.collection("training_sessions").get());
+
+  // Seed Alice profile with expanded registration fields
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).set({
+      ...validStudentProfile(ALICE_UID),
+      whatsappNumber: "08012345678",
+      nationality: "Nigerian",
+      highestQualification: "HND / B.Sc.",
+      institutionName: "University of Abuja",
+      academicStatus: "Graduated",
+      areaOfSpecialization: "Computer Science",
+      computerKnowledgeLevel: "Intermediate",
+      nextOfKinRelationship: "Parent",
+      trainingDuration: "6 Months",
+      startDate: "2026-12-01",
+      expectedEndDate: "2027-06-01",
+      trainingSessionId: "abuja_morning",
+      trainingSessionLabel: "MORNING SESSION (9:00 AM – 11:00 AM)",
+      trainingLocation: "Head Office – FCT Abuja",
+      trainingMode: "Physical Training (On-Site)",
+      trainingStatus: "upcoming",
+      declarationAccepted: true,
+      practicalAssignmentsCompleted: 0,
+    });
+  });
+
+  // Student can update allowed academic/guardian fields
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).update({
+    whatsappNumber: "08099887766",
+    academicStatus: "Working Professional",
+    nextOfKinRelationship: "Sibling",
+    guardianName: "Daniel Johnson",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Student CANNOT self-complete training, alter start/end dates, or switch session in client SDK
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({
+    trainingStatus: "completed",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({
+    trainingSessionId: "abuja_evening",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({
+    startDate: "2026-01-01",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Admin CAN confirm training completion and record schedule history
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).update({
+    trainingStatus: "completed",
+    status: "graduated",
+    courseProgressPercent: 100,
+    scheduleHistory: ["2026-12-14: Confirmed completed by Administration"],
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Attendance supports 'excused' status alongside present/absent and rejects unknown statuses
+  await assertSucceeds(adminDb.collection("attendance").doc("prog_coding_2026-12-14_alice").set({
+    studentUid: ALICE_UID,
+    studentName: "Alice Johnson",
+    studentIdNumber: "JYC-2026-1001",
+    programmeId: "prog_coding",
+    programmeTitle: "Coding Programme",
+    instructorUid: INSTRUCTOR_UID,
+    dateKey: "2026-12-14",
+    status: "excused",
+    markedByUid: OWNER_ADMIN_UID,
+    remarks: "Medical permission",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(adminDb.collection("attendance").doc("prog_coding_2026-12-15_alice").set({
+    studentUid: ALICE_UID,
+    studentName: "Alice Johnson",
+    studentIdNumber: "JYC-2026-1001",
+    programmeId: "prog_coding",
+    programmeTitle: "Coding Programme",
+    instructorUid: INSTRUCTOR_UID,
+    dateKey: "2026-12-15",
+    status: "invalid_status",
+    markedByUid: OWNER_ADMIN_UID,
+    remarks: "",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Admin CAN issue Certificate containing courseDuration & trainingLocation
+  await assertSucceeds(adminDb.collection("certificates").doc("cert_alice_1").set({
+    studentUid: ALICE_UID,
+    studentName: "Alice Johnson",
+    studentIdNumber: "JYC-2026-1001",
+    programmeId: "prog_coding",
+    programmeTitle: "Coding Programme",
+    courseDuration: "6 Months",
+    trainingLocation: "Head Office – FCT Abuja",
+    graduationDate: "14 December 2026",
+    verificationCode: "JYC-CERT-AB12CD",
+    signatoryName: "Dr. Joshua Dangana",
+    signatoryTitle: "Director of Academic Studies",
+    issuedByUid: OWNER_ADMIN_UID,
+    createdAt: serverTimestamp(),
+  }));
+});
+
 
 
 

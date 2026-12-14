@@ -55,8 +55,9 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
         status = "active",
       )
 
-    val regResult = withTimeout(DEFAULT_TIMEOUT_MS) { profileRepo.registerOrCreateUserProfile(profile) }
-    assertTrue(regResult.isSuccess)
+    val directBypass = withTimeout(DEFAULT_TIMEOUT_MS) { profileRepo.registerOrCreateUserProfile(profile) }
+    assertTrue("Direct client student creation bypassing NIN backend must be denied", directBypass.isFailure)
+    seedStudentProfileWithEmulatorOwner(profile)
 
     val loadedProfile = withTimeout(FLOW_TIMEOUT_MS) { profileRepo.observeUserProfile(uid).first { it != null } }
     assertEquals("Alice Student", loadedProfile?.fullName)
@@ -398,7 +399,7 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
         registrationDate = "2026-11-13",
         status = "active",
       )
-    withTimeout(DEFAULT_TIMEOUT_MS) { profileRepo.registerOrCreateUserProfile(profile) }
+    seedStudentProfileWithEmulatorOwner(profile)
 
     signInTestUser("bob_cross_${UUID.randomUUID()}@test.com")
     var denied = false
@@ -470,8 +471,7 @@ class JyRepositoryRuleTest : FirestoreEmulatorTestBase() {
         approvalStatus = "pending",
         status = "active",
       )
-    val stuReg = withTimeout(DEFAULT_TIMEOUT_MS) { profileRepo.registerOrCreateUserProfile(stuProfile) }
-    assertTrue("Student reg failed: ${stuReg.exceptionOrNull()}", stuReg.isSuccess)
+    seedStudentProfileWithEmulatorOwner(stuProfile)
 
     val instEmail = "inst_sync_${UUID.randomUUID()}@test.com"
     val instUid = signInTestUser(instEmail)

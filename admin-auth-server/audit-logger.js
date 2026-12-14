@@ -17,16 +17,33 @@ const SAFE_DEVICE_STRING_FIELDS = [
 const OWNER_ADMIN_UID = "msUb7EcbUye0HyBqCNMe7FCIKvA3";
 
 const FORBIDDEN_KEY_PATTERN =
-  /^(password|pass|passwd|pwd|secret|token|idtoken|phoneidtoken|customtoken|sessiontoken|csrftoken|recoverykey|totpsecret|sharedsecretkey|hash|salt|cookie|authorization|username|credential|credentials|apikey|phonenumber|phone|otp|smscode|verificationid|verificationcode)$/i;
+  /^(password|pass|passwd|pwd|secret|token|idtoken|phoneidtoken|customtoken|sessiontoken|csrftoken|recoverykey|totpsecret|sharedsecretkey|hash|salt|cookie|authorization|username|credential|credentials|apikey|phonenumber|phone|otp|smscode|verificationid|verificationcode|(?:raw_?|new_?|old_?|student_?)?nin(?:_?number|_?hmac|_?hash|_?hmac_?secret)?|national_?id(?:entification)?(?:_?number)?)$/i;
+
+const LABELED_NIN_PATTERN =
+  /\b(?:nin|national[\s_-]*id(?:entification)?(?:[\s_-]*number)?)\s*[:=#_-]?\s*[0-9]{4,11}\b/gi;
+
+const STANDALONE_NIN_11_PATTERN = /\b[0-9]{11}\b/g;
+
+function redactSensitiveText(text) {
+  if (typeof text !== "string") return "";
+  const trimmed = text.trim();
+  if (!trimmed) return text;
+  if (/^scrypt\$|^bearer\s+|^eyJ[A-Za-z0-9_-]+\./i.test(trimmed)) {
+    return "[REDACTED]";
+  }
+  return text
+    .replace(/\bscrypt\$[^\s]+/gi, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{10,}/gi, "[REDACTED]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+/g, "[REDACTED]")
+    .replace(LABELED_NIN_PATTERN, "[REDACTED]")
+    .replace(STANDALONE_NIN_11_PATTERN, "[REDACTED]");
+}
 
 function sanitizeScalarString(value, maxLen = 120) {
   if (typeof value !== "string") return "";
-  const cleaned = value.replace(/[\r\n\t\u0000-\u001f]+/g, " ").trim().slice(0, maxLen);
-  if (!cleaned) return "";
-  if (/^scrypt\$|^bearer\s+|^eyJ[A-Za-z0-9_-]+\./i.test(cleaned)) {
-    return "[REDACTED]";
-  }
-  return cleaned;
+  const collapsed = value.replace(/[\r\n\t\u0000-\u001f]+/g, " ").trim();
+  if (!collapsed) return "";
+  return redactSensitiveText(collapsed).slice(0, maxLen).trim();
 }
 
 function sanitizeDeviceInfo(rawDeviceInfo, req) {
@@ -61,25 +78,34 @@ function sanitizeDeviceInfo(rawDeviceInfo, req) {
   return safe;
 }
 
-function stripSensitiveFieldsDeep(value) {
+function stripSensitiveFieldsDeep(value, visited = new WeakSet()) {
   if (value === null || value === undefined) return value;
+  if (value instanceof Date) return value;
   if (Array.isArray(value)) {
-    return value.map(stripSensitiveFieldsDeep);
+    if (visited.has(value)) return [];
+    visited.add(value);
+    return value.map((item) => stripSensitiveFieldsDeep(item, visited));
   }
   if (typeof value === "object") {
+    if (visited.has(value)) return {};
+    visited.add(value);
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       if (FORBIDDEN_KEY_PATTERN.test(k)) {
         continue;
       }
-      out[k] = stripSensitiveFieldsDeep(v);
+      out[k] = stripSensitiveFieldsDeep(v, visited);
     }
     return out;
   }
-  if (typeof value === "string") {
-    if (/^scrypt\$|^bearer\s+|^eyJ[A-Za-z0-9_-]+\./i.test(value.trim())) {
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && value >= 10000000000 && value <= 99999999999) {
       return "[REDACTED]";
     }
+    return value;
+  }
+  if (typeof value === "string") {
+    return redactSensitiveText(value);
   }
   return value;
 }
@@ -195,6 +221,7 @@ async function writeAuditToFirestoreEmulator(entry, { emulatorHost, projectId, d
 
 module.exports = {
   DEFAULT_FIRESTORE_DATABASE_ID,
+  sanitizeScalarString,
   sanitizeDeviceInfo,
   stripSensitiveFieldsDeep,
   buildAuditDocument,

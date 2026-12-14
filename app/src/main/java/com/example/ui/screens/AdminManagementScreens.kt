@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -33,7 +34,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
@@ -72,6 +76,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ActivityLog
 import com.example.data.model.Enrollment
@@ -79,6 +85,7 @@ import com.example.data.model.InstitutionSettings
 import com.example.data.model.InstructorRole
 import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.Programme
+import com.example.data.model.TrainingSessionConfig
 import com.example.data.model.UserProfile
 import com.example.ui.components.Base64Avatar
 import com.example.ui.components.ConfirmationDialog
@@ -105,14 +112,29 @@ fun AdminStudentsScreen(
   allUsers: List<UserProfile>,
   programmes: List<Programme>,
   enrollments: List<Enrollment>,
+  trainingSessions: List<TrainingSessionConfig> = emptyList(),
   isBusy: Boolean,
   onOpenAddStudent: () -> Unit,
+  onOpenSessionsManager: () -> Unit = {},
   onApproveOrReject: (String, String, String) -> Unit,
   onUpdateStatus: (String, String, String) -> Unit,
   onEditStudent: (UserProfile) -> Unit,
   onUpdateProgress: (String, String, Int, String?) -> Unit,
+  onUpdateScheduleAndStatus: (
+    student: UserProfile,
+    startDate: String,
+    expectedEndDate: String,
+    trainingSessionId: String,
+    trainingSessionLabel: String,
+    trainingLocation: String,
+    trainingMode: String,
+    trainingStatus: String,
+    practicalAssignmentsCompleted: Int,
+    reasonNote: String,
+  ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
   onAssignCourse: (UserProfile, Programme) -> Unit,
   onDeleteStudent: (String, String) -> Unit,
+  onCorrectStudentNin: (String, String, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
   onNotify: (String) -> Unit,
 ) {
   val context = LocalContext.current
@@ -122,20 +144,64 @@ fun AdminStudentsScreen(
   var approvalFilter by remember { mutableStateOf("all") }
   var statusFilter by remember { mutableStateOf("all") }
   var courseFilter by remember { mutableStateOf("all") }
+  var locationFilter by remember { mutableStateOf("all") }
+  var trainingStatusFilter by remember { mutableStateOf("all") }
+  var sessionFilter by remember { mutableStateOf("all") }
   var dateFilter by remember { mutableStateOf("") }
 
   var selectedStudent by remember { mutableStateOf<UserProfile?>(null) }
   var editingStudent by remember { mutableStateOf<UserProfile?>(null) }
+  var schedulingStudent by remember { mutableStateOf<UserProfile?>(null) }
+  var completionConfirmStudent by remember { mutableStateOf<UserProfile?>(null) }
+  var ninCorrectionTarget by remember { mutableStateOf<UserProfile?>(null) }
   var studentToDelete by remember { mutableStateOf<UserProfile?>(null) }
   var showCameraForUid by remember { mutableStateOf<UserProfile?>(null) }
+
+  val effectiveSessions =
+    remember(trainingSessions) {
+      trainingSessions.ifEmpty {
+        JyCatalogDefaults.DEFAULT_TRAINING_SESSIONS.map {
+          TrainingSessionConfig(
+            id = it.id,
+            label = it.label,
+            startTime = it.startTime,
+            endTime = it.endTime,
+            location = it.location,
+            maxCapacity = it.maxCapacity,
+            daysOfWeek = it.daysOfWeek,
+            scheduleSummary = it.scheduleSummary,
+            active = true,
+          )
+        }
+      }
+    }
 
   val students =
     remember(allUsers) {
       allUsers.filter { it.role == "student" || it.studentIdNumber.isNotBlank() }
     }
 
+  val occupancyMap =
+    remember(students) {
+      students
+        .filter { it.status != "suspended" && it.trainingStatus !in listOf("completed", "withdrawn") }
+        .filter { it.trainingSessionId.isNotBlank() }
+        .groupingBy { it.trainingSessionId }
+        .eachCount()
+    }
+
   val filteredStudents =
-    remember(students, searchQuery, approvalFilter, statusFilter, courseFilter, dateFilter) {
+    remember(
+      students,
+      searchQuery,
+      approvalFilter,
+      statusFilter,
+      courseFilter,
+      locationFilter,
+      trainingStatusFilter,
+      sessionFilter,
+      dateFilter,
+    ) {
       students.filter { s ->
         val matchesQuery =
           searchQuery.isBlank() ||
@@ -143,12 +209,20 @@ fun AdminStudentsScreen(
             s.studentIdNumber.contains(searchQuery, ignoreCase = true) ||
             s.email.contains(searchQuery, ignoreCase = true) ||
             s.phoneNumber.contains(searchQuery, ignoreCase = true) ||
-            s.selectedProgrammeTitle.contains(searchQuery, ignoreCase = true)
+            s.selectedProgrammeTitle.contains(searchQuery, ignoreCase = true) ||
+            s.trainingSessionLabel.contains(searchQuery, ignoreCase = true)
         val matchesApproval = approvalFilter == "all" || s.approvalStatus == approvalFilter
         val matchesStatus = statusFilter == "all" || s.status == statusFilter
         val matchesCourse = courseFilter == "all" || s.selectedProgrammeId == courseFilter
-        val matchesDate = dateFilter.isBlank() || s.registrationDate.contains(dateFilter.trim(), ignoreCase = true)
-        matchesQuery && matchesApproval && matchesStatus && matchesCourse && matchesDate
+        val matchesLocation = locationFilter == "all" || s.trainingLocation == locationFilter
+        val matchesTrainingStatus = trainingStatusFilter == "all" || s.trainingStatus == trainingStatusFilter
+        val matchesSession = sessionFilter == "all" || s.trainingSessionId == sessionFilter
+        val matchesDate =
+          dateFilter.isBlank() ||
+            s.registrationDate.contains(dateFilter.trim(), ignoreCase = true) ||
+            s.startDate.contains(dateFilter.trim(), ignoreCase = true)
+        matchesQuery && matchesApproval && matchesStatus && matchesCourse && matchesLocation &&
+          matchesTrainingStatus && matchesSession && matchesDate
       }
     }
 
@@ -211,6 +285,69 @@ fun AdminStudentsScreen(
     )
   }
 
+  if (ninCorrectionTarget != null) {
+    val target = ninCorrectionTarget!!
+    AdminNinCorrectionDialog(
+      student = target,
+      isBusy = isBusy,
+      onDismiss = { ninCorrectionTarget = null },
+      onConfirm = { newNin, reason ->
+        onCorrectStudentNin(target.userId, target.fullName, newNin, reason) {
+          ninCorrectionTarget = null
+        }
+      },
+    )
+  }
+
+  if (schedulingStudent != null) {
+    val st = schedulingStudent!!
+    val enr = enrollments.firstOrNull { it.userId == st.userId && it.programmeId == st.selectedProgrammeId }
+      ?: enrollments.firstOrNull { it.userId == st.userId }
+    val progDuration =
+      programmes.firstOrNull { it.id == st.selectedProgrammeId }?.duration
+        ?: st.trainingDuration.ifBlank { "1 Month" }
+    AdminStudentScheduleDialog(
+      student = st,
+      programmeDuration = progDuration,
+      practicalsTotal = enr?.practicalAssignmentsTotal ?: 0,
+      trainingSessions = effectiveSessions,
+      occupancyMap = occupancyMap,
+      isBusy = isBusy,
+      onDismiss = { schedulingStudent = null },
+      onSave = { start, end, sessId, sessLabel, loc, mode, status, practicals, reason ->
+        onUpdateScheduleAndStatus(st, start, end, sessId, sessLabel, loc, mode, status, practicals, reason)
+        schedulingStudent = null
+      },
+    )
+  }
+
+  if (completionConfirmStudent != null) {
+    val st = completionConfirmStudent!!
+    ConfirmationDialog(
+      title = "Confirm Training Completed",
+      message = "Confirm that ${st.fullName} (${st.studentIdNumber}) has genuinely completed ${st.selectedProgrammeTitle}? Only confirmed completions unlock certificate issuance.",
+      confirmLabel = "Confirm Completed",
+      onConfirm = {
+        val effStart = st.startDate.ifBlank { st.registrationDate }
+        val effEnd = st.expectedEndDate.ifBlank { JyCatalogDefaults.todayIsoDate() }
+        onUpdateScheduleAndStatus(
+          st,
+          effStart,
+          effEnd,
+          st.trainingSessionId,
+          st.trainingSessionLabel,
+          st.trainingLocation.ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+          st.trainingMode.ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+          "completed",
+          st.practicalAssignmentsCompleted,
+          "Admin confirmed training completion",
+        )
+        completionConfirmStudent = null
+      },
+      onDismiss = { completionConfirmStudent = null },
+    )
+  }
+
   if (selectedStudent != null) {
     val st = students.firstOrNull { it.userId == selectedStudent!!.userId } ?: selectedStudent!!
     val stEnrollments = enrollments.filter { it.userId == st.userId }
@@ -240,9 +377,16 @@ fun AdminStudentsScreen(
       onCaptureReplacementPhoto = { showCameraForUid = st },
       onDownloadPdf = {
         val file = ExportAndPdfUtil.generateStudentProfilePdf(context, st, stEnrollments, settings)
-        ExportAndPdfUtil.shareFile(context, file, "application/pdf", "Print / Share Student Registration PDF")
+        ExportAndPdfUtil.shareFile(context, file, "application/pdf", "Share Student Registration PDF")
+      },
+      onPrintPdf = {
+        val file = ExportAndPdfUtil.generateStudentProfilePdf(context, st, stEnrollments, settings)
+        ExportAndPdfUtil.printPdfFile(context, file, "JY-COMPUTERS Student_${st.studentIdNumber}")
       },
       onEditInfo = { editingStudent = st },
+      onOpenScheduleManager = { schedulingStudent = st },
+      onConfirmCompletion = { completionConfirmStudent = st },
+      onOpenNinCorrection = { ninCorrectionTarget = st },
       onApproveOrReject = { status -> onApproveOrReject(st.userId, st.fullName, status) },
       onUpdateAccountStatus = { status -> onUpdateStatus(st.userId, status, st.fullName) },
       onUpdateProgress = { pct, statusOverride ->
@@ -281,16 +425,16 @@ fun AdminStudentsScreen(
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
           onClick = {
-            val headers = listOf("Reg No", "Full Name", "Course", "Level", "Approval", "Status")
+            val headers = listOf("Reg No", "Full Name", "Course", "Campus", "Session", "Status")
             val rows =
               filteredStudents.map {
                 listOf(
                   it.studentIdNumber,
                   it.fullName,
                   it.selectedProgrammeTitle,
-                  it.trainingLevel,
-                  it.approvalStatus,
-                  it.status,
+                  it.trainingLocation,
+                  it.trainingSessionLabel.ifBlank { "-" },
+                  JyCatalogDefaults.formatTrainingStatusLabel(it.trainingStatus),
                 )
               }
             val pdf = ExportAndPdfUtil.generateReportPdf(context, "Registered Students", headers, rows, settings)
@@ -300,11 +444,11 @@ fun AdminStudentsScreen(
         ) {
           Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
           Spacer(modifier = Modifier.width(6.dp))
-          Text("Export PDF")
+          Text("PDF")
         }
         OutlinedButton(
           onClick = {
-            val headers = listOf("Reg No", "Full Name", "Gender", "Phone", "Email", "State", "LGA", "Course", "Level", "Approval", "Status", "Reg Date")
+            val headers = listOf("Reg No", "Full Name", "Gender", "Phone", "Email", "State", "LGA", "Course", "Campus", "Mode", "Session", "Start", "End", "Training Status", "Approval")
             val rows =
               filteredStudents.map {
                 listOf(
@@ -316,10 +460,13 @@ fun AdminStudentsScreen(
                   it.stateOfOrigin,
                   it.localGovernmentArea,
                   it.selectedProgrammeTitle,
-                  it.trainingLevel,
+                  it.trainingLocation,
+                  it.trainingMode,
+                  it.trainingSessionLabel,
+                  it.startDate,
+                  it.expectedEndDate,
+                  it.trainingStatus,
                   it.approvalStatus,
-                  it.status,
-                  it.registrationDate,
                 )
               }
             val csv = ExportAndPdfUtil.generateCsvReport(context, "Registered Students", headers, rows)
@@ -329,7 +476,15 @@ fun AdminStudentsScreen(
         ) {
           Icon(Icons.Filled.TableChart, contentDescription = null)
           Spacer(modifier = Modifier.width(6.dp))
-          Text("Export Excel/CSV")
+          Text("CSV")
+        }
+        OutlinedButton(
+          onClick = onOpenSessionsManager,
+          modifier = Modifier.testTag("open_sessions_manager_button"),
+        ) {
+          Icon(Icons.Filled.Schedule, contentDescription = null)
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Shifts")
         }
       }
     }
@@ -338,7 +493,7 @@ fun AdminStudentsScreen(
       OutlinedTextField(
         value = searchQuery,
         onValueChange = { searchQuery = it },
-        label = { Text("Search by Name, Reg No, Email, Phone, or Course") },
+        label = { Text("Search by Name, Reg No, Email, Phone, Session, or Course") },
         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("students_search_field"),
@@ -347,7 +502,7 @@ fun AdminStudentsScreen(
       OutlinedTextField(
         value = dateFilter,
         onValueChange = { dateFilter = it },
-        label = { Text("Filter by Registration Date (YYYY-MM-DD, optional)") },
+        label = { Text("Filter by Reg or Start Date (YYYY-MM-DD, optional)") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
       )
@@ -368,6 +523,45 @@ fun AdminStudentsScreen(
             onClick = { statusFilter = if (statusFilter == st) "all" else st },
             label = { Text(st.replaceFirstChar { it.uppercase() }) },
           )
+        }
+      }
+      Spacer(modifier = Modifier.height(4.dp))
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(listOf("all") + JyCatalogDefaults.TRAINING_LOCATIONS) { loc ->
+          FilterChip(
+            selected = locationFilter == loc,
+            onClick = { locationFilter = loc },
+            label = { Text(if (loc == "all") "All Campuses" else loc) },
+          )
+        }
+        items(JyCatalogDefaults.TRAINING_STATUS_OPTIONS) { ts ->
+          FilterChip(
+            selected = trainingStatusFilter == ts,
+            onClick = { trainingStatusFilter = if (trainingStatusFilter == ts) "all" else ts },
+            label = { Text("Training: ${JyCatalogDefaults.formatTrainingStatusLabel(ts)}") },
+          )
+        }
+      }
+    }
+
+    if (effectiveSessions.isNotEmpty()) {
+      item {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          item {
+            FilterChip(
+              selected = sessionFilter == "all",
+              onClick = { sessionFilter = "all" },
+              label = { Text("All Sessions") },
+            )
+          }
+          items(effectiveSessions, key = { "sf_${it.id}" }) { sess ->
+            val occupied = occupancyMap[sess.id] ?: 0
+            FilterChip(
+              selected = sessionFilter == sess.id,
+              onClick = { sessionFilter = sess.id },
+              label = { Text("${sess.startTime} (${sess.location.substringBefore("–").trim()}) • $occupied/${sess.maxCapacity}") },
+            )
+          }
         }
       }
     }
@@ -421,10 +615,17 @@ fun AdminStudentsScreen(
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                  "${st.phoneNumber} • Reg: ${st.registrationDate}",
+                  "${st.trainingLocation} • ${st.trainingMode}${if (st.trainingSessionLabel.isNotBlank()) " • ${st.trainingSessionLabel}" else ""}",
                   style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  color = MaterialTheme.colorScheme.primary,
                 )
+                if (st.startDate.isNotBlank() || st.expectedEndDate.isNotBlank()) {
+                  Text(
+                    "Dates: ${st.startDate.ifBlank { "-" }} -> ${st.expectedEndDate.ifBlank { "-" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
               }
               Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val (appBg, appFg) =
@@ -435,9 +636,17 @@ fun AdminStudentsScreen(
                   }
                 StatusPill(st.approvalStatus.uppercase(), appBg, appFg)
                 StatusPill(
-                  st.status.uppercase(),
-                  MaterialTheme.colorScheme.primaryContainer,
-                  MaterialTheme.colorScheme.onPrimaryContainer,
+                  JyCatalogDefaults.formatTrainingStatusLabel(st.trainingStatus).uppercase(),
+                  when (st.trainingStatus) {
+                    "completed" -> JyEmeraldContainer
+                    "suspended", "withdrawn" -> JyCrimsonContainer
+                    else -> MaterialTheme.colorScheme.primaryContainer
+                  },
+                  when (st.trainingStatus) {
+                    "completed" -> JyEmerald
+                    "suspended", "withdrawn" -> JyCrimson
+                    else -> MaterialTheme.colorScheme.onPrimaryContainer
+                  },
                 )
               }
             }
@@ -452,15 +661,21 @@ fun AdminStudentsScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("Progress: ${st.courseProgressPercent}%", style = MaterialTheme.typography.labelSmall)
+              Text(
+                "Progress: ${st.courseProgressPercent}% • Practicals: ${st.practicalAssignmentsCompleted}",
+                style = MaterialTheme.typography.labelSmall,
+              )
               Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (st.approvalStatus != "approved") {
                   TextButton(onClick = { onApproveOrReject(st.userId, st.fullName, "approved") }) {
                     Text("Approve")
                   }
                 }
+                TextButton(onClick = { schedulingStudent = st }) {
+                  Text("Schedule")
+                }
                 TextButton(onClick = { selectedStudent = st }) {
-                  Text("Manage Profile")
+                  Text("Manage")
                 }
               }
             }
@@ -484,7 +699,11 @@ private fun StudentDetailDialog(
   onPickReplacementPhoto: () -> Unit,
   onCaptureReplacementPhoto: () -> Unit,
   onDownloadPdf: () -> Unit,
+  onPrintPdf: () -> Unit,
   onEditInfo: () -> Unit,
+  onOpenScheduleManager: () -> Unit,
+  onConfirmCompletion: () -> Unit,
+  onOpenNinCorrection: () -> Unit = {},
   onApproveOrReject: (String) -> Unit,
   onUpdateAccountStatus: (String) -> Unit,
   onUpdateProgress: (Int, String?) -> Unit,
@@ -534,17 +753,69 @@ private fun StudentDetailDialog(
         }
 
         Text("Email: ${student.email}", style = MaterialTheme.typography.bodySmall)
-        Text("Phone: ${student.phoneNumber}", style = MaterialTheme.typography.bodySmall)
+        Text(
+          "Phone: ${student.phoneNumber}${if (student.whatsappNumber.isNotBlank()) " • WhatsApp: ${student.whatsappNumber}" else ""}",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          if (student.ninVerified) "NIN Verification: Verified (${JyCatalogDefaults.maskNinLast4(student.ninLast4)})"
+          else "NIN Verification: Pending Legacy Link",
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.Medium,
+        )
         Text("Gender / DOB: ${student.gender} • ${student.dateOfBirth}", style = MaterialTheme.typography.bodySmall)
         Text("Address: ${student.residentialAddress}", style = MaterialTheme.typography.bodySmall)
         Text("State / LGA: ${student.stateOfOrigin} / ${student.localGovernmentArea}", style = MaterialTheme.typography.bodySmall)
-        Text("Next of Kin: ${student.nextOfKin} (${student.nextOfKinPhone})", style = MaterialTheme.typography.bodySmall)
-        Text("Course: ${student.selectedProgrammeTitle} (${student.trainingLevel})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        Text("Approval: ${student.approvalStatus.uppercase()} • Account: ${student.status.uppercase()}", style = MaterialTheme.typography.bodySmall)
+        if (student.highestQualification.isNotBlank() || student.academicStatus.isNotBlank()) {
+          Text(
+            "Academic: ${student.highestQualification} • ${student.academicStatus}${if (student.institutionName.isNotBlank()) " (${student.institutionName})" else ""}",
+            style = MaterialTheme.typography.bodySmall,
+          )
+        }
+        Text(
+          "Next of Kin: ${student.nextOfKin}${if (student.nextOfKinRelationship.isNotBlank()) " [${student.nextOfKinRelationship}]" else ""} (${student.nextOfKinPhone})",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        if (student.guardianName.isNotBlank()) {
+          Text("Guardian: ${student.guardianName} (${student.guardianPhone})", style = MaterialTheme.typography.bodySmall)
+        }
+        Text(
+          "Course: ${student.selectedProgrammeTitle} (${student.trainingLevel}${if (student.trainingDuration.isNotBlank()) " • ${student.trainingDuration}" else ""})",
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+          "Campus & Mode: ${student.trainingLocation} • ${student.trainingMode}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          "Session: ${student.trainingSessionLabel.ifBlank { "Unassigned" }}",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          "Training Dates: ${student.startDate.ifBlank { student.registrationDate }} -> ${student.expectedEndDate.ifBlank { "-" }}",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          "Training Status: ${JyCatalogDefaults.formatTrainingStatusLabel(student.trainingStatus).uppercase()} • Approval: ${student.approvalStatus.uppercase()} • Account: ${student.status.uppercase()}",
+          style = MaterialTheme.typography.bodySmall,
+        )
         if (enrollments.isNotEmpty()) {
           val totalPaid = enrollments.sumOf { it.amountPaidNaira }
           val totalBal = enrollments.sumOf { it.outstandingNaira }
-          Text("Paid: ${JyCatalogDefaults.formatNaira(totalPaid)} • Balance: ${JyCatalogDefaults.formatNaira(totalBal)}", style = MaterialTheme.typography.bodySmall)
+          val activeEnr = enrollments.firstOrNull { it.programmeId == student.selectedProgrammeId } ?: enrollments.first()
+          Text(
+            "Paid: ${JyCatalogDefaults.formatNaira(totalPaid)} • Balance: ${JyCatalogDefaults.formatNaira(totalBal)} • Practicals: ${maxOf(student.practicalAssignmentsCompleted, activeEnr.practicalAssignmentsCompleted)}/${activeEnr.practicalAssignmentsTotal}",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          if (totalBal > 0L && activeEnr.balanceDueDate.isNotBlank()) {
+            Text(
+              "Balance Due Date: ${activeEnr.balanceDueDate}",
+              style = MaterialTheme.typography.labelSmall,
+              color = JyGold,
+            )
+          }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -561,10 +832,23 @@ private fun StudentDetailDialog(
             modifier = Modifier.weight(1f),
           ) { Text("Save Progress") }
           Button(
-            onClick = { onUpdateProgress(100, "graduated") },
-            enabled = !isBusy,
-            modifier = Modifier.weight(1f),
-          ) { Text("Mark Completed") }
+            onClick = onConfirmCompletion,
+            enabled = !isBusy && student.trainingStatus != "completed",
+            colors = ButtonDefaults.buttonColors(containerColor = JyEmerald),
+            modifier = Modifier.weight(1f).testTag("admin_confirm_completion_button"),
+          ) {
+            Text(if (student.trainingStatus == "completed") "Completed" else "Confirm Completed")
+          }
+        }
+
+        OutlinedButton(
+          onClick = onOpenScheduleManager,
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth().testTag("admin_manage_schedule_button"),
+        ) {
+          Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Manage Schedule, Shift & Status")
         }
 
         if (programmes.isNotEmpty()) {
@@ -627,10 +911,27 @@ private fun StudentDetailDialog(
           }
         }
 
-        Button(onClick = onDownloadPdf, modifier = Modifier.fillMaxWidth()) {
-          Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
+        OutlinedButton(
+          onClick = onOpenNinCorrection,
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth().testTag("admin_correct_nin_button"),
+        ) {
+          Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(modifier = Modifier.width(6.dp))
-          Text("Download / Print Registration PDF")
+          Text(if (student.ninVerified) "Recover / Correct Student NIN" else "Assign / Link Student NIN")
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Button(onClick = onPrintPdf, modifier = Modifier.weight(1f).testTag("admin_print_student_pdf")) {
+            Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Print PDF")
+          }
+          OutlinedButton(onClick = onDownloadPdf, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Share PDF")
+          }
         }
 
         TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.End)) {
@@ -642,6 +943,88 @@ private fun StudentDetailDialog(
     },
     confirmButton = {
       TextButton(onClick = onDismiss) { Text("Close") }
+    },
+  )
+}
+
+@Composable
+private fun AdminNinCorrectionDialog(
+  student: UserProfile,
+  isBusy: Boolean,
+  onDismiss: () -> Unit,
+  onConfirm: (newNin: String, reason: String) -> Unit,
+) {
+  var newNin by remember { mutableStateOf("") }
+  var reason by remember { mutableStateOf("") }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = { if (!isBusy) onDismiss() },
+    title = { Text("Recover / Correct Student NIN") },
+    text = {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          "Student: ${student.fullName} (${student.studentIdNumber})\nCurrent NIN Status: ${if (student.ninVerified) "Verified (${JyCatalogDefaults.maskNinLast4(student.ninLast4)})" else "Unverified"}",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          "Saving a new 11-digit NIN atomically releases the student's previous NIN index lock (if any) and binds the new unique NIN hash on the backend.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+          value = newNin,
+          onValueChange = { raw ->
+            newNin = raw.filter { it.isDigit() }.take(11)
+            errorText = null
+          },
+          label = { Text("New 11-Digit NIN *") },
+          placeholder = { Text("Enter 11 digits") },
+          supportingText = { Text("${newNin.length}/11 digits") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("admin_nin_correction_input"),
+        )
+        OutlinedTextField(
+          value = reason,
+          onValueChange = {
+            reason = it.take(200)
+            errorText = null
+          },
+          label = { Text("Administrative Reason *") },
+          placeholder = { Text("e.g., Corrected NIN typo after NIMC slip review") },
+          modifier = Modifier.fillMaxWidth().testTag("admin_nin_correction_reason_input"),
+        )
+        if (errorText != null) {
+          Text(
+            errorText!!,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val validNin = JyCatalogDefaults.normalizeAndValidateNin(newNin)
+          when {
+            validNin == null -> errorText = "Enter a valid 11-digit NIN."
+            reason.trim().length < 3 -> errorText = "Provide an administrative reason (min 3 characters)."
+            else -> onConfirm(validNin, reason.trim())
+          }
+        },
+        enabled = !isBusy,
+        modifier = Modifier.testTag("admin_nin_correction_submit_button"),
+      ) {
+        Text(if (isBusy) "Updating..." else "Save Correction")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss, enabled = !isBusy) { Text("Cancel") }
     },
   )
 }

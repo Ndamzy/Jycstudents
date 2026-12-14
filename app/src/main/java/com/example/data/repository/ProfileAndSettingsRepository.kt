@@ -310,16 +310,41 @@ class ProfileAndSettingsRepository(
           "gender" to profile.gender,
           "dateOfBirth" to profile.dateOfBirth.trim(),
           "phoneNumber" to profile.phoneNumber.trim(),
+          "whatsappNumber" to profile.whatsappNumber.trim(),
           "email" to profile.email.trim(),
+          "nationality" to profile.nationality.trim().ifBlank { "Nigerian" },
           "residentialAddress" to profile.residentialAddress.trim(),
           "stateOfOrigin" to profile.stateOfOrigin.trim(),
           "localGovernmentArea" to profile.localGovernmentArea.trim(),
+          "highestQualification" to profile.highestQualification.trim(),
+          "institutionName" to profile.institutionName.trim(),
+          "academicStatus" to profile.academicStatus.trim(),
+          "areaOfSpecialization" to profile.areaOfSpecialization.trim(),
+          "computerKnowledgeLevel" to profile.computerKnowledgeLevel.trim().ifBlank { "Beginner" },
+          "previousTraining" to profile.previousTraining.trim(),
+          "existingSkills" to profile.existingSkills.trim(),
           "nextOfKin" to profile.nextOfKin.trim(),
+          "nextOfKinRelationship" to profile.nextOfKinRelationship.trim(),
           "nextOfKinPhone" to profile.nextOfKinPhone.trim(),
+          "nextOfKinAltPhone" to profile.nextOfKinAltPhone.trim(),
+          "guardianName" to profile.guardianName.trim(),
+          "guardianPhone" to profile.guardianPhone.trim(),
           "passportPhotoBase64" to profile.passportPhotoBase64,
           "selectedProgrammeId" to profile.selectedProgrammeId,
           "selectedProgrammeTitle" to profile.selectedProgrammeTitle,
+          "courseCategory" to profile.courseCategory.trim(),
           "trainingLevel" to level,
+          "trainingDuration" to profile.trainingDuration.trim(),
+          "startDate" to profile.startDate.trim(),
+          "expectedEndDate" to profile.expectedEndDate.trim(),
+          "trainingSessionId" to profile.trainingSessionId.trim(),
+          "trainingSessionLabel" to profile.trainingSessionLabel.trim(),
+          "trainingLocation" to profile.trainingLocation.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+          "trainingMode" to profile.trainingMode.trim().ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+          "trainingStatus" to profile.trainingStatus.ifBlank { "upcoming" },
+          "scheduleHistory" to profile.scheduleHistory,
+          "declarationAccepted" to profile.declarationAccepted,
+          "practicalAssignmentsCompleted" to profile.practicalAssignmentsCompleted.coerceAtLeast(0),
           "registrationDate" to profile.registrationDate,
           "approvalStatus" to approval,
           "paymentStatus" to paymentSt,
@@ -367,12 +392,25 @@ class ProfileAndSettingsRepository(
           "gender" to profile.gender,
           "dateOfBirth" to profile.dateOfBirth.trim(),
           "phoneNumber" to profile.phoneNumber.trim(),
+          "whatsappNumber" to profile.whatsappNumber.trim(),
           "email" to profile.email.trim(),
+          "nationality" to profile.nationality.trim().ifBlank { "Nigerian" },
           "residentialAddress" to profile.residentialAddress.trim(),
           "stateOfOrigin" to profile.stateOfOrigin.trim(),
           "localGovernmentArea" to profile.localGovernmentArea.trim(),
+          "highestQualification" to profile.highestQualification.trim(),
+          "institutionName" to profile.institutionName.trim(),
+          "academicStatus" to profile.academicStatus.trim(),
+          "areaOfSpecialization" to profile.areaOfSpecialization.trim(),
+          "computerKnowledgeLevel" to profile.computerKnowledgeLevel.trim().ifBlank { "Beginner" },
+          "previousTraining" to profile.previousTraining.trim(),
+          "existingSkills" to profile.existingSkills.trim(),
           "nextOfKin" to profile.nextOfKin.trim(),
+          "nextOfKinRelationship" to profile.nextOfKinRelationship.trim(),
           "nextOfKinPhone" to profile.nextOfKinPhone.trim(),
+          "nextOfKinAltPhone" to profile.nextOfKinAltPhone.trim(),
+          "guardianName" to profile.guardianName.trim(),
+          "guardianPhone" to profile.guardianPhone.trim(),
           "passportPhotoBase64" to profile.passportPhotoBase64,
           "selectedProgrammeId" to profile.selectedProgrammeId,
           "selectedProgrammeTitle" to profile.selectedProgrammeTitle,
@@ -470,16 +508,42 @@ class ProfileAndSettingsRepository(
           "gender" to profile.gender,
           "dateOfBirth" to profile.dateOfBirth.trim(),
           "phoneNumber" to profile.phoneNumber.trim(),
+          "whatsappNumber" to profile.whatsappNumber.trim(),
           "email" to profile.email.trim(),
+          "nationality" to profile.nationality.trim().ifBlank { "Nigerian" },
           "residentialAddress" to profile.residentialAddress.trim(),
           "stateOfOrigin" to profile.stateOfOrigin.trim(),
           "localGovernmentArea" to profile.localGovernmentArea.trim(),
+          "highestQualification" to profile.highestQualification.trim(),
+          "institutionName" to profile.institutionName.trim(),
+          "academicStatus" to profile.academicStatus.trim(),
+          "areaOfSpecialization" to profile.areaOfSpecialization.trim(),
+          "computerKnowledgeLevel" to profile.computerKnowledgeLevel.trim().ifBlank { "Beginner" },
+          "previousTraining" to profile.previousTraining.trim(),
+          "existingSkills" to profile.existingSkills.trim(),
           "nextOfKin" to profile.nextOfKin.trim(),
+          "nextOfKinRelationship" to profile.nextOfKinRelationship.trim(),
           "nextOfKinPhone" to profile.nextOfKinPhone.trim(),
+          "nextOfKinAltPhone" to profile.nextOfKinAltPhone.trim(),
+          "guardianName" to profile.guardianName.trim(),
+          "guardianPhone" to profile.guardianPhone.trim(),
           "passportPhotoBase64" to profile.passportPhotoBase64,
           "selectedProgrammeId" to profile.selectedProgrammeId,
           "selectedProgrammeTitle" to profile.selectedProgrammeTitle,
+          "courseCategory" to profile.courseCategory.trim(),
           "trainingLevel" to level,
+          "trainingDuration" to profile.trainingDuration.trim(),
+          "startDate" to profile.startDate.trim(),
+          "expectedEndDate" to profile.expectedEndDate.trim(),
+          "trainingSessionId" to profile.trainingSessionId.trim(),
+          "trainingSessionLabel" to profile.trainingSessionLabel.trim(),
+          "trainingLocation" to profile.trainingLocation.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+          "trainingMode" to profile.trainingMode.trim().ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+          "trainingStatus" to
+            if (profile.trainingStatus in JyCatalogDefaults.TRAINING_STATUS_OPTIONS) profile.trainingStatus
+            else "upcoming",
+          "scheduleHistory" to profile.scheduleHistory.takeLast(50),
+          "practicalAssignmentsCompleted" to profile.practicalAssignmentsCompleted.coerceIn(0, 200),
           "approvalStatus" to profile.approvalStatus,
           "paymentStatus" to profile.paymentStatus,
           "courseProgressPercent" to profile.courseProgressPercent.coerceIn(0, 100),
@@ -622,6 +686,131 @@ class ProfileAndSettingsRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun adminUpdateStudentScheduleAndStatus(
+    student: UserProfile,
+    startDate: String,
+    expectedEndDate: String,
+    trainingSessionId: String,
+    trainingSessionLabel: String,
+    trainingLocation: String,
+    trainingMode: String,
+    trainingStatus: String,
+    practicalAssignmentsCompleted: Int,
+    reasonNote: String,
+    actorName: String,
+  ): Result<Unit> {
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val actorUid = adminCheck.getOrThrow()
+    if (startDate.isNotBlank() && expectedEndDate.isNotBlank()) {
+      JyCatalogDefaults.validateTrainingDates(startDate, expectedEndDate)?.let { err ->
+        return Result.failure(IllegalArgumentException(err))
+      }
+    }
+    val safeStatus =
+      if (trainingStatus in JyCatalogDefaults.TRAINING_STATUS_OPTIONS) trainingStatus else "upcoming"
+    val userRef = db.collection("users").document(student.userId)
+    val notifRef = db.collection("notifications").document()
+    val logRef = db.collection("activity_logs").document()
+    return try {
+      val dateStamp = JyCatalogDefaults.todayIsoDate()
+      val historyLine =
+        "$dateStamp: Status=${JyCatalogDefaults.formatTrainingStatusLabel(safeStatus)}, Session=${trainingSessionLabel.ifBlank { "Unassigned" }}, Dates=${startDate.ifBlank { "-" }}->${expectedEndDate.ifBlank { "-" }}, Branch=$trainingLocation" +
+          if (reasonNote.isNotBlank()) " (${reasonNote.trim().take(80)})" else ""
+      val updatedHistory = (student.scheduleHistory + historyLine).takeLast(50)
+
+      val batch = db.batch()
+      val userUpdates =
+        mutableMapOf<String, Any>(
+          "startDate" to startDate.trim(),
+          "expectedEndDate" to expectedEndDate.trim(),
+          "trainingSessionId" to trainingSessionId.trim(),
+          "trainingSessionLabel" to trainingSessionLabel.trim(),
+          "trainingLocation" to trainingLocation.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+          "trainingMode" to trainingMode.trim().ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+          "trainingStatus" to safeStatus,
+          "practicalAssignmentsCompleted" to practicalAssignmentsCompleted.coerceIn(0, 200),
+          "scheduleHistory" to updatedHistory,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      if (safeStatus == "completed" && student.courseProgressPercent < 100) {
+        userUpdates["courseProgressPercent"] = 100
+      }
+      batch.update(userRef, userUpdates)
+
+      // Sync active enrollment matching student & course if present
+      val enrSnap =
+        db.collection("enrollments")
+          .whereEqualTo("userId", student.userId)
+          .get()
+          .await()
+      enrSnap.documents
+        .filter { it.getString("programmeId") == student.selectedProgrammeId && it.getString("status") != "dropped" }
+        .forEach { enrDoc ->
+          val enrUpdates =
+            mutableMapOf<String, Any>(
+              "startDate" to startDate.trim(),
+              "expectedEndDate" to expectedEndDate.trim(),
+              "trainingSessionId" to trainingSessionId.trim(),
+              "trainingSessionLabel" to trainingSessionLabel.trim(),
+              "trainingLocation" to trainingLocation.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+              "trainingMode" to trainingMode.trim().ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+              "trainingStatus" to safeStatus,
+              "practicalAssignmentsCompleted" to practicalAssignmentsCompleted.coerceIn(0, 200),
+              "scheduleHistory" to updatedHistory,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          if (safeStatus == "completed") {
+            enrUpdates["status"] = "completed"
+            enrUpdates["completionConfirmedAt"] = dateStamp
+            enrUpdates["completionConfirmedByUid"] = actorUid
+          } else if (enrDoc.getString("status") == "completed") {
+            enrUpdates["status"] = "active"
+          }
+          batch.update(enrDoc.reference, enrUpdates)
+        }
+
+      val isCompletion = safeStatus == "completed"
+      batch.set(
+        notifRef,
+        mapOf(
+          "userId" to student.userId,
+          "title" to if (isCompletion) "Course Completion Confirmed" else "Training Schedule Updated",
+          "message" to
+            if (isCompletion) {
+              "Congratulations! Administration has confirmed your completion of ${student.selectedProgrammeTitle}. Check Certificates for graduation details."
+            } else {
+              "Your training schedule was updated: ${trainingSessionLabel.ifBlank { "Session" }} | $trainingLocation | Status: ${JyCatalogDefaults.formatTrainingStatusLabel(safeStatus)} (${startDate.ifBlank { "-" }} to ${expectedEndDate.ifBlank { "-" }})."
+            },
+          "type" to if (isCompletion) "certificate" else "schedule",
+          "programmeId" to student.selectedProgrammeId,
+          "isRead" to false,
+          "createdAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+
+      batch.set(
+        logRef,
+        mapOf(
+          "actorUid" to actorUid,
+          "actorName" to actorName.ifBlank { "Administrator" },
+          "action" to if (isCompletion) "CONFIRM_TRAINING_COMPLETED" else "UPDATE_TRAINING_SCHEDULE",
+          "targetId" to student.userId,
+          "details" to "${student.fullName}: $historyLine",
+          "createdAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, userRef.path)
       Result.failure(e)
     }
   }
@@ -1031,30 +1220,66 @@ class ProfileAndSettingsRepository(
         saveInstitutionSettings(normalizeInstitutionSettings(current))
       }
 
-      val programmesSnap = db.collection("programmes").limit(1).get().await()
-      if (programmesSnap.isEmpty) {
-        val batch = db.batch()
-        JyCatalogDefaults.DEFAULT_PROGRAMMES.forEach { seed ->
-          val progRef = db.collection("programmes").document(seed.id)
-          batch.set(
-            progRef,
+      val existingProgsSnap = db.collection("programmes").get().await()
+      val existingProgIds = existingProgsSnap.documents.map { it.id }.toSet()
+      val missingProgs = JyCatalogDefaults.DEFAULT_PROGRAMMES.filter { it.id !in existingProgIds }
+      if (missingProgs.isNotEmpty() && (existingProgIds.isEmpty() || "computer_appreciation" !in existingProgIds)) {
+        missingProgs.chunked(200).forEach { chunk ->
+          val batch = db.batch()
+          chunk.forEach { seed ->
+            val progRef = db.collection("programmes").document(seed.id)
+            batch.set(
+              progRef,
+              mapOf(
+                "title" to seed.title,
+                "description" to seed.description,
+                "duration" to seed.duration,
+                "feeNaira" to seed.feeNaira,
+                "category" to seed.category,
+                "level" to seed.level,
+                "instructorUid" to "",
+                "instructorName" to "JY-Computers Faculty",
+                "scheduleText" to seed.scheduleText,
+                "outlineTopics" to seed.outlineTopics,
+                "practicalAssignmentsCount" to seed.practicalAssignmentsCount,
+                "certificateEligible" to seed.certificateEligible,
+                "registrationFeeNaira" to seed.registrationFeeNaira,
+                "requiresFullUpfront" to seed.requiresFullUpfront,
+                "availableLocations" to JyCatalogDefaults.TRAINING_LOCATIONS,
+                "availableModes" to JyCatalogDefaults.TRAINING_MODES,
+                "active" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          batch.commit().await()
+        }
+      }
+
+      val sessionsSnap = db.collection("training_sessions").limit(1).get().await()
+      if (sessionsSnap.isEmpty) {
+        val sessBatch = db.batch()
+        JyCatalogDefaults.DEFAULT_TRAINING_SESSIONS.forEach { seed ->
+          val sessRef = db.collection("training_sessions").document(seed.id)
+          sessBatch.set(
+            sessRef,
             mapOf(
-              "title" to seed.title,
-              "description" to seed.description,
-              "duration" to seed.duration,
-              "feeNaira" to seed.feeNaira,
-              "category" to seed.category,
-              "level" to seed.level,
-              "instructorUid" to "",
-              "instructorName" to "JY-Computers Faculty",
-              "scheduleText" to seed.scheduleText,
+              "label" to seed.label,
+              "startTime" to seed.startTime,
+              "endTime" to seed.endTime,
+              "location" to seed.location,
+              "maxCapacity" to seed.maxCapacity,
+              "daysOfWeek" to seed.daysOfWeek,
+              "scheduleSummary" to seed.scheduleSummary,
               "active" to true,
+              "notes" to "",
               "createdAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
             ),
           )
         }
-        batch.commit().await()
+        sessBatch.commit().await()
       }
 
       val loungeRef = db.collection("chat_rooms").document("general_student_lounge")

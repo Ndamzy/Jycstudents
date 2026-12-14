@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.UploadFile
@@ -204,8 +205,23 @@ fun PaymentScreen(
       } else null
     }
   val servicePaymentEnabled = activeServiceItem?.paymentEnabled ?: true
+  val isFullUpfrontCourse =
+    remember(targetMode, selectedEnrollment) {
+      if (targetMode != "course" || selectedEnrollment == null) false
+      else {
+        JyCatalogDefaults.isComputerBasicsProgramme(
+          programmeId = selectedEnrollment.programmeId,
+          programmeTitle = selectedEnrollment.programmeTitle,
+          requiresFullUpfrontFlag = selectedEnrollment.requiresFullUpfront,
+        )
+      }
+    }
   val allowPartialForSelection =
-    settings.allowPartialPayment && (activeServiceItem?.allowPartialPayment ?: true)
+    if (targetMode == "course") {
+      settings.allowPartialPayment && !isFullUpfrontCourse
+    } else {
+      settings.allowPartialPayment && (activeServiceItem?.allowPartialPayment ?: true)
+    }
   val paymentsOpenForSelection = settings.paymentsEnabled && servicePaymentEnabled
 
   val activeTotalFee =
@@ -217,6 +233,37 @@ fun PaymentScreen(
   val activeOutstanding =
     if (targetMode == "service") selectedRequest?.outstandingNaira ?: 0L
     else selectedEnrollment?.outstandingNaira ?: 0L
+  val minCoursePayment =
+    if (targetMode == "course" && activeTotalFee > 0L) {
+      JyCatalogDefaults.computeMinimumPaymentNaira(
+        totalFeeNaira = activeTotalFee,
+        alreadyPaidNaira = activePaid,
+        requiresFullUpfront = isFullUpfrontCourse,
+      )
+    } else {
+      1L
+    }
+  val courseBalanceDueDate =
+    remember(selectedEnrollment?.id, selectedEnrollment?.startDate, selectedEnrollment?.balanceDueDate) {
+      selectedEnrollment?.let {
+        it.balanceDueDate.ifBlank { JyCatalogDefaults.computeBalanceDueDate(it.startDate) }
+      }.orEmpty()
+    }
+  val activePaymentStatusLabel =
+    remember(targetMode, selectedEnrollment, selectedRequest, payments) {
+      val matchingPays =
+        if (targetMode == "service") {
+          payments.filter { it.serviceRequestId == selectedRequest?.id }
+        } else {
+          payments.filter { it.enrollmentId == selectedEnrollment?.id }
+        }
+      JyCatalogDefaults.derivePaymentDisplayStatus(
+        totalFeeNaira = activeTotalFee,
+        amountPaidNaira = activePaid,
+        hasPendingVerification = matchingPays.any { it.status == "pending" },
+        hasRejectedOnly = matchingPays.isNotEmpty() && matchingPays.all { it.status == "rejected" },
+      )
+    }
   val defaultPayable = activeOutstanding.takeIf { it > 0L } ?: activeTotalFee
 
   var amountInput by remember(targetMode, selectedEnrollment?.id, selectedRequest?.id) {
@@ -699,66 +746,128 @@ fun PaymentScreen(
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Row(
-                modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    "Fee: ${JyCatalogDefaults.formatNaira(activeTotalFee)} • Paid: ${JyCatalogDefaults.formatNaira(activePaid)}",
-                    style = MaterialTheme.typography.bodySmall,
-                  )
-                  Text(
-                    "Balance Due: ${JyCatalogDefaults.formatNaira(activeOutstanding)}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      "Fee: ${JyCatalogDefaults.formatNaira(activeTotalFee)} • Paid: ${JyCatalogDefaults.formatNaira(activePaid)}",
+                      style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                      "Balance Due: ${JyCatalogDefaults.formatNaira(activeOutstanding)}",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.Bold,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                      "Status: $activePaymentStatusLabel",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  StatusPill(
+                    text = activePaymentStatusLabel.uppercase(),
+                    containerColor =
+                      when (activePaymentStatusLabel) {
+                        "Fully Paid" -> JyEmeraldContainer
+                        "Rejected" -> JyCrimsonContainer
+                        else -> JyGoldContainer
+                      },
+                    contentColor =
+                      when (activePaymentStatusLabel) {
+                        "Fully Paid" -> JyEmerald
+                        "Rejected" -> JyCrimson
+                        else -> JyGold
+                      },
                   )
                 }
-                OutlinedButton(
-                  onClick = {
-                    val file =
-                      if (targetMode == "service" && selectedRequest != null) {
-                        val req = selectedRequest!!
-                        ExportAndPdfUtil.generateInvoicePdf(
-                          context = context,
-                          customerName = req.customerName,
-                          customerPhone = req.customerPhone,
-                          invoiceNumber = req.invoiceNumber,
-                          serviceTitle = req.serviceTitle,
-                          serviceCategory = req.serviceCategory,
-                          requestNumber = req.requestNumber,
-                          totalFeeNaira = req.totalFeeNaira,
-                          amountPaidNaira = req.amountPaidNaira,
-                          invoiceDate = req.invoiceDate,
-                          settings = settings,
-                        )
-                      } else if (selectedEnrollment != null) {
-                        val enr = selectedEnrollment!!
-                        ExportAndPdfUtil.generateInvoicePdf(
-                          context = context,
-                          customerName = enr.studentName,
-                          customerPhone = profile?.phoneNumber.orEmpty(),
-                          invoiceNumber = "INV-TRN-${enr.id.take(6).uppercase()}",
-                          serviceTitle = enr.programmeTitle,
-                          serviceCategory = "Training Courses",
-                          requestNumber = enr.studentIdNumber,
-                          totalFeeNaira = enr.totalFeeNaira,
-                          amountPaidNaira = enr.amountPaidNaira,
-                          invoiceDate = todayStr,
-                          settings = settings,
-                        )
-                      } else null
-                    if (file != null) {
-                      ExportAndPdfUtil.shareFile(context, file, "application/pdf", "Share Official Invoice PDF")
-                    }
-                  },
-                  modifier = Modifier.testTag("checkout_download_invoice_button"),
-                ) {
-                  Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(4.dp))
-                  Text("Invoice PDF")
+
+                if (targetMode == "course" && selectedEnrollment != null && activeOutstanding > 0L) {
+                  Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Text(
+                      if (isFullUpfrontCourse) {
+                        "Tuition Policy: Computer Basics programmes require 100% full upfront payment (${JyCatalogDefaults.formatNaira(activeOutstanding)})."
+                      } else if (activePaid == 0L) {
+                        "Tuition Policy: Minimum 70% initial deposit (${JyCatalogDefaults.formatNaira(minCoursePayment)}) required at start; balance due before $courseBalanceDueDate."
+                      } else {
+                        "Tuition Policy: Balance of ${JyCatalogDefaults.formatNaira(activeOutstanding)} must be cleared before $courseBalanceDueDate."
+                      },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.padding(10.dp),
+                    )
+                  }
+                }
+
+                val buildCheckoutInvoiceFile = {
+                  if (targetMode == "service" && selectedRequest != null) {
+                    val req = selectedRequest!!
+                    ExportAndPdfUtil.generateInvoicePdf(
+                      context = context,
+                      customerName = req.customerName,
+                      customerPhone = req.customerPhone,
+                      invoiceNumber = req.invoiceNumber,
+                      serviceTitle = req.serviceTitle,
+                      serviceCategory = req.serviceCategory,
+                      requestNumber = req.requestNumber,
+                      totalFeeNaira = req.totalFeeNaira,
+                      amountPaidNaira = req.amountPaidNaira,
+                      invoiceDate = req.invoiceDate,
+                      settings = settings,
+                    )
+                  } else if (selectedEnrollment != null) {
+                    val enr = selectedEnrollment!!
+                    ExportAndPdfUtil.generateInvoicePdf(
+                      context = context,
+                      customerName = enr.studentName,
+                      customerPhone = profile?.phoneNumber.orEmpty(),
+                      invoiceNumber = "INV-TRN-${enr.id.take(6).uppercase()}",
+                      serviceTitle = enr.programmeTitle,
+                      serviceCategory = "Training Courses",
+                      requestNumber = enr.studentIdNumber,
+                      totalFeeNaira = enr.totalFeeNaira,
+                      amountPaidNaira = enr.amountPaidNaira,
+                      invoiceDate = todayStr,
+                      settings = settings,
+                    )
+                  } else null
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  OutlinedButton(
+                    onClick = {
+                      val file = buildCheckoutInvoiceFile()
+                      if (file != null) {
+                        ExportAndPdfUtil.shareFile(context, file, "application/pdf", "Share Official Invoice PDF")
+                      }
+                    },
+                    modifier = Modifier.weight(1f).testTag("checkout_download_invoice_button"),
+                  ) {
+                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Invoice PDF")
+                  }
+                  OutlinedButton(
+                    onClick = {
+                      val file = buildCheckoutInvoiceFile()
+                      if (file != null) {
+                        ExportAndPdfUtil.printPdfFile(context, file, "JY_Computers_Invoice")
+                      }
+                    },
+                    modifier = Modifier.testTag("checkout_print_invoice_button"),
+                  ) {
+                    Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Print Invoice")
+                  }
                 }
               }
             }
@@ -789,14 +898,28 @@ fun PaymentScreen(
             readOnly = !allowPartialForSelection,
             label = {
               Text(
-                if (allowPartialForSelection) "Amount to Pay (₦) — Partial Payment Allowed *"
+                if (allowPartialForSelection) "Amount to Pay (₦) — Installment / Partial Allowed *"
                 else "Full Amount Payable (₦) *"
               )
             },
             supportingText =
-              if (!allowPartialForSelection) {
-                { Text("Full payment is required for this service.") }
-              } else null,
+              when {
+                !allowPartialForSelection -> {
+                  { Text("Full 100% payment is required for Computer Basics courses and selected services.") }
+                }
+                targetMode == "course" && activeOutstanding > 0L -> {
+                  {
+                    Text(
+                      if (activePaid == 0L) {
+                        "Minimum 70% initial deposit: ${JyCatalogDefaults.formatNaira(minCoursePayment)} • Balance due by $courseBalanceDueDate"
+                      } else {
+                        "Remaining balance: ${JyCatalogDefaults.formatNaira(activeOutstanding)} • Due by $courseBalanceDueDate"
+                      }
+                    )
+                  }
+                }
+                else -> null
+              },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("payment_amount_input"),
           )
@@ -808,7 +931,13 @@ fun PaymentScreen(
                 onClick = { amountInput = activeOutstanding.toString() },
                 label = { Text("Full (${JyCatalogDefaults.formatNaira(activeOutstanding)})") },
               )
-              if (activeOutstanding >= 2000L) {
+              if (targetMode == "course" && minCoursePayment in 1L until activeOutstanding && activePaid == 0L) {
+                FilterChip(
+                  selected = parsedAmount == minCoursePayment,
+                  onClick = { amountInput = minCoursePayment.toString() },
+                  label = { Text("70% Min (${JyCatalogDefaults.formatNaira(minCoursePayment)})") },
+                )
+              } else if (targetMode == "service" && activeOutstanding >= 2000L) {
                 val half = (activeOutstanding / 2L).coerceAtLeast(1000L)
                 FilterChip(
                   selected = parsedAmount == half,
@@ -885,6 +1014,8 @@ fun PaymentScreen(
                         !paymentsOpenForSelection -> onNotify("Payments are disabled for this item.")
                         !allowPartialForSelection && activeOutstanding > 0L && amt != activeOutstanding ->
                           onNotify("Full balance of ${JyCatalogDefaults.formatNaira(activeOutstanding)} is required.")
+                        targetMode == "course" && activeOutstanding > 0L && amt < minCoursePayment ->
+                          onNotify("Minimum course payment is ${JyCatalogDefaults.formatNaira(minCoursePayment)} (70% deposit policy).")
                         amt <= 0L || transferRef.trim().length < 4 || senderName.trim().length < 2 || paymentDate.isBlank() ->
                           onNotify("Enter valid amount, payment date, sender name, and transaction reference.")
                         else -> {
@@ -995,6 +1126,8 @@ fun PaymentScreen(
                         !paymentsOpenForSelection -> onNotify("Payments are disabled for this item.")
                         !allowPartialForSelection && activeOutstanding > 0L && amt != activeOutstanding ->
                           onNotify("Full balance of ${JyCatalogDefaults.formatNaira(activeOutstanding)} is required.")
+                        targetMode == "course" && activeOutstanding > 0L && amt < minCoursePayment ->
+                          onNotify("Minimum course payment is ${JyCatalogDefaults.formatNaira(minCoursePayment)} (70% deposit policy).")
                         amt <= 0L || transferRef.trim().length < 4 || senderName.trim().length < 2 || paymentDate.isBlank() ->
                           onNotify("Enter valid amount, bank, sender name, date, and transaction reference.")
                         else -> {
@@ -1057,8 +1190,14 @@ fun PaymentScreen(
                   Button(
                     onClick = {
                       val amt = amountInput.toLongOrNull() ?: 0L
-                      if (amt > 0 && hasTarget && paymentsOpenForSelection) {
-                        onSubmitOnlinePayment(selectedEnrOrNull, selectedReqOrNull, amt)
+                      when {
+                        !paymentsOpenForSelection -> onNotify("Payments are disabled for this item.")
+                        !allowPartialForSelection && activeOutstanding > 0L && amt != activeOutstanding ->
+                          onNotify("Full balance of ${JyCatalogDefaults.formatNaira(activeOutstanding)} is required.")
+                        targetMode == "course" && activeOutstanding > 0L && amt < minCoursePayment ->
+                          onNotify("Minimum course payment is ${JyCatalogDefaults.formatNaira(minCoursePayment)} (70% deposit policy).")
+                        amt > 0 && hasTarget ->
+                          onSubmitOnlinePayment(selectedEnrOrNull, selectedReqOrNull, amt)
                       }
                     },
                     enabled = !isBusy && hasTarget && paymentsOpenForSelection && (amountInput.toLongOrNull() ?: 0L) > 0,
@@ -1295,21 +1434,34 @@ private fun PaymentRecordCard(
         Text("Note: ${pay.adminRemarks}", style = MaterialTheme.typography.bodySmall)
       }
       if (pay.status == "approved") {
-        OutlinedButton(
-          onClick = {
-            val pdfFile = ExportAndPdfUtil.generatePaymentReceiptPdf(context, pay, settings)
-            ExportAndPdfUtil.shareFile(
-              context,
-              pdfFile,
-              "application/pdf",
-              "Print / Share Official Receipt",
-            )
-          },
-          modifier = Modifier.testTag("download_receipt_${pay.id}"),
-        ) {
-          Icon(Icons.Filled.Download, contentDescription = null)
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Download Official Receipt (PDF)")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = {
+              val pdfFile = ExportAndPdfUtil.generatePaymentReceiptPdf(context, pay, settings)
+              ExportAndPdfUtil.shareFile(
+                context,
+                pdfFile,
+                "application/pdf",
+                "Print / Share Official Receipt",
+              )
+            },
+            modifier = Modifier.weight(1f).testTag("download_receipt_${pay.id}"),
+          ) {
+            Icon(Icons.Filled.Download, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Download Official Receipt (PDF)")
+          }
+          OutlinedButton(
+            onClick = {
+              val pdfFile = ExportAndPdfUtil.generatePaymentReceiptPdf(context, pay, settings)
+              ExportAndPdfUtil.printPdfFile(context, pdfFile, "JY_Receipt_${pay.reference}")
+            },
+            modifier = Modifier.testTag("print_receipt_${pay.id}"),
+          ) {
+            Icon(Icons.Filled.Print, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Print Receipt")
+          }
         }
       } else if (pay.status == "pending") {
         Text(

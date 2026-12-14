@@ -19,19 +19,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,8 +45,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicResult
 import com.example.data.model.AttendanceRecord
@@ -62,6 +71,7 @@ import com.example.data.model.InstitutionSettings
 import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.Payment
 import com.example.data.model.ServiceRequest
+import com.example.data.model.TrainingSessionConfig
 import com.example.data.model.UserProfile
 import com.example.ui.components.Base64Avatar
 import com.example.ui.components.JyBusinessFooter
@@ -82,7 +92,9 @@ fun StudentProfileScreen(
   currentEmail: String,
   themeMode: AppThemeMode,
   isBusy: Boolean,
+  enrollments: List<Enrollment> = emptyList(),
   onUpdateProfile: (UserProfile) -> Unit,
+  onLinkLegacyNin: (String, () -> Unit) -> Unit = { _, _ -> },
   onThemeModeChange: (AppThemeMode) -> Unit,
   onNotify: (String) -> Unit,
   onSignOut: () -> Unit,
@@ -92,11 +104,17 @@ fun StudentProfileScreen(
 
   var editing by remember { mutableStateOf(false) }
   var showCamera by remember { mutableStateOf(false) }
+  var showLegacyNinDialog by remember { mutableStateOf(false) }
+  var legacyNinInput by remember { mutableStateOf("") }
+  var legacyNinError by remember { mutableStateOf<String?>(null) }
   var fullName by remember(profile) { mutableStateOf(profile?.fullName ?: "") }
   var phone by remember(profile) { mutableStateOf(profile?.phoneNumber ?: "") }
+  var whatsapp by remember(profile) { mutableStateOf(profile?.whatsappNumber ?: "") }
   var address by remember(profile) { mutableStateOf(profile?.residentialAddress ?: "") }
   var lga by remember(profile) { mutableStateOf(profile?.localGovernmentArea ?: "") }
+  var academicStatus by remember(profile) { mutableStateOf(profile?.academicStatus ?: "") }
   var nextOfKin by remember(profile) { mutableStateOf(profile?.nextOfKin ?: "") }
+  var nextOfKinRel by remember(profile) { mutableStateOf(profile?.nextOfKinRelationship ?: "") }
   var nextOfKinPhone by remember(profile) { mutableStateOf(profile?.nextOfKinPhone ?: "") }
   var passportBase64 by remember(profile) { mutableStateOf(profile?.passportPhotoBase64 ?: "") }
 
@@ -123,6 +141,77 @@ fun StudentProfileScreen(
         showCamera = false
       },
       onDismiss = { showCamera = false },
+    )
+  }
+
+  if (showLegacyNinDialog && profile != null) {
+    AlertDialog(
+      onDismissRequest = { if (!isBusy) showLegacyNinDialog = false },
+      title = { Text("Verify / Link 11-Digit NIN") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            "Link your 11-digit National Identification Number to secure your existing JY-COMPUTERS student account (${profile.studentIdNumber}). Your enrollments, payments, and progress remain completely unchanged.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          OutlinedTextField(
+            value = legacyNinInput,
+            onValueChange = { raw ->
+              legacyNinInput = raw.filter { it.isDigit() }.take(11)
+              legacyNinError = null
+            },
+            label = { Text("11-Digit NIN *") },
+            placeholder = { Text("Enter 11 digits") },
+            supportingText = { Text("${legacyNinInput.length}/11 digits") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("legacy_nin_input"),
+          )
+          if (legacyNinError != null) {
+            Text(
+              legacyNinError!!,
+              color = MaterialTheme.colorScheme.error,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+          Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              "NDPR Privacy Notice: Only a keyed cryptographic hash and last 4 masked digits are stored on JY-COMPUTERS servers.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val valid = JyCatalogDefaults.normalizeAndValidateNin(legacyNinInput)
+            if (valid == null) {
+              legacyNinError = "Enter a valid 11-digit NIN."
+            } else {
+              onLinkLegacyNin(valid) {
+                legacyNinInput = ""
+                showLegacyNinDialog = false
+              }
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("legacy_nin_submit_button"),
+        ) {
+          Text(if (isBusy) "Verifying..." else "Link NIN")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showLegacyNinDialog = false }, enabled = !isBusy) {
+          Text("Cancel")
+        }
+      },
     )
   }
 
@@ -161,6 +250,40 @@ fun StudentProfileScreen(
     }
 
     if (profile != null) {
+      if (profile.role == "student" && !profile.ninVerified) {
+        Card(
+          modifier = Modifier.fillMaxWidth().testTag("legacy_nin_link_card"),
+          shape = RoundedCornerShape(18.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Filled.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "One-Time NIN Verification Available",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+              )
+            }
+            Text(
+              "Your legacy student account (${profile.studentIdNumber}) remains active. Link your 11-digit NIN once to bind unique national ID protection without affecting enrollments or payments.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Button(
+              onClick = { showLegacyNinDialog = true },
+              modifier = Modifier.fillMaxWidth().testTag("open_legacy_nin_button"),
+            ) {
+              Icon(Icons.Filled.Lock, contentDescription = null)
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Verify / Link 11-Digit NIN")
+            }
+          }
+        }
+      }
+
       Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -182,13 +305,44 @@ fun StudentProfileScreen(
 
           if (!editing) {
             ProfileFieldRow("Registration Number", profile.studentIdNumber)
+            ProfileFieldRow(
+              "NIN Verification",
+              if (profile.ninVerified) "Verified (${JyCatalogDefaults.maskNinLast4(profile.ninLast4)})"
+              else "Not Yet Linked (Legacy Account)",
+            )
             ProfileFieldRow("Selected Course", "${profile.selectedProgrammeTitle} (${profile.trainingLevel})")
+            ProfileFieldRow("Training Campus", profile.trainingLocation)
+            ProfileFieldRow("Training Mode", profile.trainingMode)
+            ProfileFieldRow("Training Session", profile.trainingSessionLabel.ifBlank { "Scheduled at Campus" })
+            ProfileFieldRow(
+              "Training Dates",
+              "${profile.startDate.ifBlank { profile.registrationDate }} -> ${profile.expectedEndDate.ifBlank { "-" }}",
+            )
+            ProfileFieldRow(
+              "Training Status",
+              JyCatalogDefaults.formatTrainingStatusLabel(profile.trainingStatus),
+            )
             ProfileFieldRow("Approval / Account Status", "${profile.approvalStatus.uppercase()} / ${profile.status.uppercase()}")
             ProfileFieldRow("Gender / DOB", "${profile.gender} • ${profile.dateOfBirth}")
-            ProfileFieldRow("Phone", profile.phoneNumber)
+            ProfileFieldRow(
+              "Phone / WhatsApp",
+              "${profile.phoneNumber}${if (profile.whatsappNumber.isNotBlank()) " / ${profile.whatsappNumber}" else ""}",
+            )
             ProfileFieldRow("Address", profile.residentialAddress)
             ProfileFieldRow("State / LGA", "${profile.stateOfOrigin} / ${profile.localGovernmentArea}")
-            ProfileFieldRow("Next of Kin", "${profile.nextOfKin} (${profile.nextOfKinPhone})")
+            if (profile.highestQualification.isNotBlank() || profile.academicStatus.isNotBlank()) {
+              ProfileFieldRow(
+                "Academic Background",
+                listOf(profile.highestQualification, profile.academicStatus).filter { it.isNotBlank() }.joinToString(" • "),
+              )
+            }
+            ProfileFieldRow(
+              "Next of Kin",
+              "${profile.nextOfKin}${if (profile.nextOfKinRelationship.isNotBlank()) " [${profile.nextOfKinRelationship}]" else ""} (${profile.nextOfKinPhone})",
+            )
+            if (profile.guardianName.isNotBlank()) {
+              ProfileFieldRow("Guardian", "${profile.guardianName} (${profile.guardianPhone})")
+            }
             ProfileFieldRow("Registration Date", profile.registrationDate)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               OutlinedButton(
@@ -210,12 +364,41 @@ fun StudentProfileScreen(
                 Text("Camera")
               }
             }
+            if (profile.role == "student") {
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                  onClick = {
+                    val pdf = ExportAndPdfUtil.generateStudentProfilePdf(context, profile, enrollments, settings)
+                    ExportAndPdfUtil.printPdfFile(context, pdf, "JY-COMPUTERS Registration_${profile.studentIdNumber}")
+                  },
+                  modifier = Modifier.weight(1f).testTag("profile_print_reg_pdf"),
+                ) {
+                  Icon(Icons.Filled.Print, contentDescription = null)
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Print Sheet")
+                }
+                OutlinedButton(
+                  onClick = {
+                    val pdf = ExportAndPdfUtil.generateStudentProfilePdf(context, profile, enrollments, settings)
+                    ExportAndPdfUtil.shareFile(context, pdf, "application/pdf", "Share Registration Confirmation Sheet")
+                  },
+                  modifier = Modifier.weight(1f).testTag("profile_share_reg_pdf"),
+                ) {
+                  Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Share PDF")
+                }
+              }
+            }
           } else {
             OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone Number") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = whatsapp, onValueChange = { whatsapp = it }, label = { Text("WhatsApp Number") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Residential Address") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = lga, onValueChange = { lga = it }, label = { Text("Local Government Area") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = academicStatus, onValueChange = { academicStatus = it }, label = { Text("Academic Status") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = nextOfKin, onValueChange = { nextOfKin = it }, label = { Text("Next of Kin") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = nextOfKinRel, onValueChange = { nextOfKinRel = it }, label = { Text("Next of Kin Relationship") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = nextOfKinPhone, onValueChange = { nextOfKinPhone = it }, label = { Text("Next of Kin Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Button(
               onClick = {
@@ -223,9 +406,12 @@ fun StudentProfileScreen(
                   profile.copy(
                     fullName = fullName,
                     phoneNumber = phone,
+                    whatsappNumber = whatsapp,
                     residentialAddress = address,
                     localGovernmentArea = lga,
+                    academicStatus = academicStatus,
                     nextOfKin = nextOfKin,
+                    nextOfKinRelationship = nextOfKinRel,
                     nextOfKinPhone = nextOfKinPhone,
                     passportPhotoBase64 = passportBase64,
                   )
@@ -550,6 +736,7 @@ fun ReportsAndAnalyticsScreen(
   attendance: List<AttendanceRecord>,
   results: List<AcademicResult>,
   certificates: List<Certificate>,
+  trainingSessions: List<TrainingSessionConfig> = emptyList(),
   onNotify: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
@@ -558,6 +745,7 @@ fun ReportsAndAnalyticsScreen(
       "Student Registration",
       "Active Students",
       "Graduated Students",
+      "Training Schedules & Shifts",
       "Course Enrolment",
       "Service Requests & Invoices",
       "Revenue by Service Category",
@@ -586,12 +774,12 @@ fun ReportsAndAnalyticsScreen(
   val students = remember(allUsers) { allUsers.filter { it.role == "student" || it.studentIdNumber.isNotBlank() } }
 
   val (headers, rows) =
-    remember(selectedReport, selectedPeriod, students, enrollments, payments, serviceRequests, attendance, results, certificates) {
+    remember(selectedReport, selectedPeriod, students, enrollments, payments, serviceRequests, attendance, results, certificates, trainingSessions) {
       when (selectedReport) {
         "Student Registration" ->
-          listOf("Reg No", "Full Name", "Course", "Level", "Approval") to
+          listOf("Reg No", "Full Name", "Course", "Campus", "Approval") to
             students.filter { inSelectedPeriod(it.createdAt?.seconds) }.map {
-              listOf(it.studentIdNumber, it.fullName, it.selectedProgrammeTitle, it.trainingLevel, it.approvalStatus)
+              listOf(it.studentIdNumber, it.fullName, it.selectedProgrammeTitle, it.trainingLocation, it.approvalStatus)
             }
         "Active Students" ->
           listOf("Reg No", "Full Name", "Course", "Progress", "Phone") to
@@ -599,14 +787,25 @@ fun ReportsAndAnalyticsScreen(
               listOf(it.studentIdNumber, it.fullName, it.selectedProgrammeTitle, "${it.courseProgressPercent}%", it.phoneNumber)
             }
         "Graduated Students" ->
-          listOf("Reg No", "Full Name", "Course", "Reg Date", "Status") to
-            students.filter { it.status == "graduated" && inSelectedPeriod(it.createdAt?.seconds) }.map {
-              listOf(it.studentIdNumber, it.fullName, it.selectedProgrammeTitle, it.registrationDate, it.status)
+          listOf("Reg No", "Full Name", "Course", "End Date", "Status") to
+            students.filter { (it.status == "graduated" || it.trainingStatus == "completed") && inSelectedPeriod(it.createdAt?.seconds) }.map {
+              listOf(it.studentIdNumber, it.fullName, it.selectedProgrammeTitle, it.expectedEndDate.ifBlank { it.registrationDate }, it.trainingStatus)
+            }
+        "Training Schedules & Shifts" ->
+          listOf("Student", "Campus", "Session", "Dates", "Status") to
+            students.filter { inSelectedPeriod(it.createdAt?.seconds) }.map {
+              listOf(
+                it.fullName,
+                it.trainingLocation,
+                it.trainingSessionLabel.ifBlank { "-" },
+                "${it.startDate.ifBlank { "-" }}->${it.expectedEndDate.ifBlank { "-" }}",
+                JyCatalogDefaults.formatTrainingStatusLabel(it.trainingStatus),
+              )
             }
         "Course Enrolment" ->
-          listOf("Student", "Course", "Session", "Status") to
+          listOf("Student", "Course", "Campus", "Status") to
             enrollments.filter { inSelectedPeriod(it.createdAt?.seconds) }.map {
-              listOf(it.studentName, it.programmeTitle, it.session, it.status)
+              listOf(it.studentName, it.programmeTitle, it.trainingLocation, it.status)
             }
         "Service Requests & Invoices" ->
           listOf("Invoice", "Client", "Service", "Status", "Balance") to
@@ -710,17 +909,28 @@ fun ReportsAndAnalyticsScreen(
     }
 
     item {
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
           onClick = {
             val file = ExportAndPdfUtil.generateReportPdf(context, "$selectedReport ($selectedPeriod)", headers, rows, settings)
-            ExportAndPdfUtil.shareFile(context, file, "application/pdf", "Print / Share $selectedReport PDF")
+            ExportAndPdfUtil.printPdfFile(context, file, "JY-COMPUTERS $selectedReport")
           },
           modifier = Modifier.weight(1f).testTag("export_pdf_button"),
         ) {
+          Icon(Icons.Filled.Print, contentDescription = null)
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Print")
+        }
+        OutlinedButton(
+          onClick = {
+            val file = ExportAndPdfUtil.generateReportPdf(context, "$selectedReport ($selectedPeriod)", headers, rows, settings)
+            ExportAndPdfUtil.shareFile(context, file, "application/pdf", "Share $selectedReport PDF")
+          },
+          modifier = Modifier.weight(1f),
+        ) {
           Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Print / PDF")
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("PDF")
         }
         OutlinedButton(
           onClick = {
@@ -730,8 +940,8 @@ fun ReportsAndAnalyticsScreen(
           modifier = Modifier.weight(1f).testTag("export_csv_button"),
         ) {
           Icon(Icons.Filled.TableChart, contentDescription = null)
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Excel / CSV")
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("CSV")
         }
       }
     }

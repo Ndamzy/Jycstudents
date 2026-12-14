@@ -13,7 +13,8 @@
         "whatsappNumber": { "type": "string", "description": "WhatsApp business phone number" },
         "email": { "type": "string", "description": "Official contact email" },
         "website": { "type": "string", "description": "Official website URL" },
-        "physicalAddress": { "type": "string", "description": "Campus physical address" },
+        "physicalAddress": { "type": "string", "description": "Head Office physical address (FCT Abuja)" },
+        "branchOfficeAddress": { "type": "string", "description": "Branch Office physical address (Nasarawa State)" },
         "opayBankName": { "type": "string", "description": "Bank name (OPay)" },
         "opayAccountName": { "type": "string", "description": "OPay account name" },
         "opayAccountNumber": { "type": "string", "description": "OPay 10-digit account number" },
@@ -102,6 +103,9 @@
         "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "paymentStatus": { "type": "string", "enum": ["unpaid", "pending", "paid"] },
         "courseProgressPercent": { "type": "integer" },
+        "ninHmac": { "type": "string", "description": "Server-side keyed HMAC-SHA256 digest of student's 11-digit NIN" },
+        "ninLast4": { "type": "string", "description": "Last 4 digits of verified NIN for masked UI display only" },
+        "ninVerified": { "type": "boolean", "description": "True once student NIN has been atomically verified and indexed" },
         "status": { "type": "string", "enum": ["active", "suspended", "graduated"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -464,6 +468,19 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["eventType", "outcome", "targetUid", "usernameMatched", "clientIp", "deviceInfo", "timestampIso", "createdAt"]
+    },
+    "StudentNinIndex": {
+      "title": "StudentNinIndex",
+      "description": "Server-only uniqueness index keyed by server-computed HMAC-SHA256(NIN); zero raw NINs or PII stored.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "ninLast4": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "ninLast4", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -558,6 +575,10 @@
     "/admin_auth_audit/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuthAuditLog" },
       "description": "Write-only server security audit log written exclusively by admin-auth-server via Firebase Admin SDK; client reads and writes are completely forbidden."
+    },
+    "/student_nin_index/{ninHmac}": {
+      "schema": { "$ref": "#/entities/StudentNinIndex" },
+      "description": "Server-only NIN uniqueness index written atomically by Cloud Functions via Firebase Admin SDK; all client reads and writes are denied."
     }
   }
 }

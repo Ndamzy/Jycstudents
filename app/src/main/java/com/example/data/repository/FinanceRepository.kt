@@ -429,6 +429,29 @@ class FinanceRepository(
         ?: "INV-TRN-${enrollment?.id?.take(6)?.uppercase()}"
 
     return try {
+      if (enrollment != null && enrollment.totalFeeNaira > 0L) {
+        val isBasics =
+          JyCatalogDefaults.isComputerBasicsProgramme(
+            programmeId = enrollment.programmeId,
+            programmeTitle = enrollment.programmeTitle,
+            requiresFullUpfrontFlag = enrollment.requiresFullUpfront,
+          )
+        val minRequired =
+          JyCatalogDefaults.computeMinimumPaymentNaira(
+            totalFeeNaira = enrollment.totalFeeNaira,
+            alreadyPaidNaira = enrollment.amountPaidNaira,
+            requiresFullUpfront = isBasics,
+          )
+        if (amountNaira < minRequired) {
+          val msg =
+            if (isBasics) {
+              "${enrollment.programmeTitle} requires 100% upfront payment (${JyCatalogDefaults.formatNaira(minRequired)})."
+            } else {
+              "Minimum 70% initial payment (${JyCatalogDefaults.formatNaira(minRequired)}) is required for ${enrollment.programmeTitle}. Balance is due within 1 month."
+            }
+          return Result.failure(IllegalArgumentException(msg))
+        }
+      }
       val dupError = checkReferenceAlreadyUsed(cleanRef, customerUid)
       if (dupError != null) {
         return Result.failure(IllegalStateException(dupError))
@@ -573,13 +596,13 @@ class FinanceRepository(
           val currentPaid = enrSnap.getLong("amountPaidNaira") ?: 0L
           val totalFee = enrSnap.getLong("totalFeeNaira") ?: 0L
           val updatedPaid = currentPaid + amountNaira
-          val updatedEnrStatus = if (updatedPaid >= totalFee && totalFee > 0) "completed" else "active"
+          val currentEnrStatus = enrSnap.getString("status").orEmpty().ifBlank { "active" }
           newPaymentStatus = if (updatedPaid >= totalFee && totalFee > 0) "paid" else "pending"
           batch.update(
             enrollmentRef,
             mapOf(
               "amountPaidNaira" to updatedPaid,
-              "status" to updatedEnrStatus,
+              "status" to currentEnrStatus,
               "updatedAt" to FieldValue.serverTimestamp(),
             ),
           )
@@ -765,13 +788,13 @@ class FinanceRepository(
             val currentPaid = enrSnap.getLong("amountPaidNaira") ?: 0L
             val totalFee = enrSnap.getLong("totalFeeNaira") ?: 0L
             val updatedPaid = currentPaid + payment.amountNaira
-            val updatedEnrStatus = if (updatedPaid >= totalFee && totalFee > 0) "completed" else "active"
+            val currentEnrStatus = enrSnap.getString("status").orEmpty().ifBlank { "active" }
             userPayStatus = if (updatedPaid >= totalFee && totalFee > 0) "paid" else "pending"
             batch.update(
               enrollmentRef,
               mapOf(
                 "amountPaidNaira" to updatedPaid,
-                "status" to updatedEnrStatus,
+                "status" to currentEnrStatus,
                 "updatedAt" to FieldValue.serverTimestamp(),
               ),
             )

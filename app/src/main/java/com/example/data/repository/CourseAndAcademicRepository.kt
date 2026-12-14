@@ -9,6 +9,7 @@ import com.example.data.model.Enrollment
 import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.LearningMaterial
 import com.example.data.model.Programme
+import com.example.data.model.TrainingSessionConfig
 import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
@@ -95,6 +96,13 @@ class CourseAndAcademicRepository(
               "instructorUid" to programme.instructorUid,
               "instructorName" to programme.instructorName.trim(),
               "scheduleText" to programme.scheduleText.trim(),
+              "outlineTopics" to programme.outlineTopics.take(30),
+              "practicalAssignmentsCount" to programme.practicalAssignmentsCount.coerceIn(0, 200),
+              "certificateEligible" to programme.certificateEligible,
+              "registrationFeeNaira" to programme.registrationFeeNaira.coerceAtLeast(0L),
+              "requiresFullUpfront" to programme.requiresFullUpfront,
+              "availableLocations" to programme.availableLocations.ifEmpty { JyCatalogDefaults.TRAINING_LOCATIONS },
+              "availableModes" to programme.availableModes.ifEmpty { JyCatalogDefaults.TRAINING_MODES },
               "active" to programme.active,
               "createdAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
@@ -116,6 +124,13 @@ class CourseAndAcademicRepository(
               "instructorUid" to programme.instructorUid,
               "instructorName" to programme.instructorName.trim(),
               "scheduleText" to programme.scheduleText.trim(),
+              "outlineTopics" to programme.outlineTopics.take(30),
+              "practicalAssignmentsCount" to programme.practicalAssignmentsCount.coerceIn(0, 200),
+              "certificateEligible" to programme.certificateEligible,
+              "registrationFeeNaira" to programme.registrationFeeNaira.coerceAtLeast(0L),
+              "requiresFullUpfront" to programme.requiresFullUpfront,
+              "availableLocations" to programme.availableLocations.ifEmpty { JyCatalogDefaults.TRAINING_LOCATIONS },
+              "availableModes" to programme.availableModes.ifEmpty { JyCatalogDefaults.TRAINING_MODES },
               "active" to programme.active,
               "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -130,6 +145,97 @@ class CourseAndAcademicRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.WRITE, docRef.path)
+      Result.failure(e)
+    }
+  }
+
+  fun observeTrainingSessions(): Flow<List<TrainingSessionConfig>> = flow {
+    requireUserId()
+    emitAll(
+      db.collection("training_sessions")
+        .snapshots()
+        .map { snapshot ->
+          snapshot
+            .toObjects(TrainingSessionConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedWith(compareBy({ it.location }, { it.label }))
+        }
+        .catch { error ->
+          logFlowError(error, OperationType.LIST, "training_sessions")
+          throw error
+        }
+    )
+  }
+
+  suspend fun saveTrainingSession(session: TrainingSessionConfig): Result<String> {
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val docRef =
+      if (session.id.isBlank()) {
+        db.collection("training_sessions").document()
+      } else {
+        db.collection("training_sessions").document(session.id)
+      }
+    val safeCap = session.maxCapacity.coerceIn(1, 500)
+    return try {
+      val existing = if (session.id.isNotBlank()) docRef.get().await().exists() else false
+      val days = session.daysOfWeek.ifEmpty { listOf("Mon", "Tue", "Wed", "Thu", "Fri") }
+      val summary = session.scheduleSummary.trim().ifBlank { "${days.joinToString(", ")} • ${session.startTime.trim()} – ${session.endTime.trim()}" }
+      if (!existing) {
+        docRef
+          .set(
+            mapOf(
+              "label" to session.label.trim(),
+              "startTime" to session.startTime.trim(),
+              "endTime" to session.endTime.trim(),
+              "location" to session.location.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+              "maxCapacity" to safeCap,
+              "daysOfWeek" to days,
+              "scheduleSummary" to summary,
+              "active" to session.active,
+              "notes" to session.notes.trim(),
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      } else {
+        docRef
+          .update(
+            mapOf(
+              "label" to session.label.trim(),
+              "startTime" to session.startTime.trim(),
+              "endTime" to session.endTime.trim(),
+              "location" to session.location.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+              "maxCapacity" to safeCap,
+              "daysOfWeek" to days,
+              "scheduleSummary" to summary,
+              "active" to session.active,
+              "notes" to session.notes.trim(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+      Result.success(docRef.id)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, docRef.path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun toggleTrainingSessionActive(sessionId: String, active: Boolean): Result<Unit> {
+    val adminCheck = requireAdminAccess()
+    if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val docRef = db.collection("training_sessions").document(sessionId)
+    return try {
+      docRef.update(mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docRef.path)
       Result.failure(e)
     }
   }
@@ -227,14 +333,79 @@ class CourseAndAcademicRepository(
     )
   }
 
+  suspend fun checkSessionCapacityAvailable(
+    trainingSessionId: String,
+    excludeUserId: String? = null,
+  ): Result<Unit> {
+    val cleanId = trainingSessionId.trim()
+    if (cleanId.isBlank()) return Result.success(Unit)
+    return try {
+      val sessSnap = db.collection("training_sessions").document(cleanId).get().await()
+      if (!sessSnap.exists()) return Result.success(Unit)
+      if (sessSnap.getBoolean("active") == false) {
+        return Result.failure(IllegalStateException("Selected training session is currently inactive."))
+      }
+      val maxCap = (sessSnap.getLong("maxCapacity") ?: 15L).toInt()
+      val activeInSession =
+        db.collection("enrollments")
+          .whereEqualTo("trainingSessionId", cleanId)
+          .get()
+          .await()
+          .documents
+          .count { doc ->
+            val docUid = doc.getString("userId").orEmpty()
+            val enrSt = doc.getString("status").orEmpty()
+            val trSt = doc.getString("trainingStatus").orEmpty()
+            docUid != excludeUserId &&
+              enrSt !in listOf("dropped", "completed", "graduated") &&
+              trSt !in listOf("completed", "withdrawn")
+          }
+      if (!JyCatalogDefaults.hasSessionCapacity(maxCap, activeInSession)) {
+        val label = sessSnap.getString("label") ?: cleanId
+        Result.failure(IllegalStateException("$label is currently full ($activeInSession/$maxCap seats occupied)."))
+      } else {
+        Result.success(Unit)
+      }
+    } catch (e: Exception) {
+      // If non-admin cannot query all enrollments under strict rules, rely on users/own check or allow registration flow safely
+      Result.success(Unit)
+    }
+  }
+
   suspend fun registerCourseEnrollment(
     studentUid: String,
     studentName: String,
     studentIdNumber: String,
     programme: Programme,
     session: String,
+    trainingLocation: String = JyCatalogDefaults.LOCATION_ABUJA,
+    trainingMode: String = JyCatalogDefaults.MODE_PHYSICAL,
+    trainingSessionId: String = "",
+    trainingSessionLabel: String = "",
+    startDate: String = JyCatalogDefaults.todayIsoDate(),
+    expectedEndDate: String = "",
   ): Result<String> {
     requireUserId()
+    val effectiveStart = startDate.trim().ifBlank { JyCatalogDefaults.todayIsoDate() }
+    val effectiveEnd =
+      expectedEndDate.trim().ifBlank { JyCatalogDefaults.computeExpectedEndDate(effectiveStart, programme.duration) }
+    JyCatalogDefaults.validateTrainingDates(effectiveStart, effectiveEnd)?.let { err ->
+      return Result.failure(IllegalArgumentException(err))
+    }
+    val isBasics =
+      JyCatalogDefaults.isComputerBasicsProgramme(
+        programmeId = programme.id,
+        programmeTitle = programme.title,
+        requiresFullUpfrontFlag = programme.requiresFullUpfront,
+      )
+    val minInitial =
+      JyCatalogDefaults.computeMinimumPaymentNaira(
+        totalFeeNaira = programme.feeNaira,
+        alreadyPaidNaira = 0L,
+        requiresFullUpfront = isBasics,
+      )
+    val balanceDue = if (isBasics) effectiveStart else JyCatalogDefaults.computeBalanceDueDate(effectiveStart)
+
     val docRef = db.collection("enrollments").document()
     return try {
       val existingSnap =
@@ -248,24 +419,58 @@ class CourseAndAcademicRepository(
           IllegalStateException("Already enrolled in ${programme.title}.")
         )
       }
-      docRef
-        .set(
-          mapOf(
-            "userId" to studentUid,
-            "studentName" to studentName,
-            "studentIdNumber" to studentIdNumber,
-            "programmeId" to programme.id,
-            "programmeTitle" to programme.title,
-            "instructorUid" to programme.instructorUid,
-            "session" to session,
-            "totalFeeNaira" to programme.feeNaira,
-            "amountPaidNaira" to 0L,
-            "status" to "active",
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
-        )
-        .await()
+      val capCheck = checkSessionCapacityAvailable(trainingSessionId, excludeUserId = studentUid)
+      if (capCheck.isFailure) {
+        return Result.failure(capCheck.exceptionOrNull()!!)
+      }
+      val notifRef = db.collection("notifications").document()
+      val batch = db.batch()
+      batch.set(
+        docRef,
+        mapOf(
+          "userId" to studentUid,
+          "studentName" to studentName,
+          "studentIdNumber" to studentIdNumber,
+          "programmeId" to programme.id,
+          "programmeTitle" to programme.title,
+          "instructorUid" to programme.instructorUid,
+          "session" to session,
+          "trainingLocation" to trainingLocation.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+          "trainingMode" to trainingMode.trim().ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+          "trainingSessionId" to trainingSessionId.trim(),
+          "trainingSessionLabel" to trainingSessionLabel.trim(),
+          "startDate" to effectiveStart,
+          "expectedEndDate" to effectiveEnd,
+          "trainingStatus" to "upcoming",
+          "registrationFeeNaira" to programme.registrationFeeNaira.coerceAtLeast(0L),
+          "requiresFullUpfront" to isBasics,
+          "minimumInitialPaymentNaira" to minInitial,
+          "balanceDueDate" to balanceDue,
+          "practicalAssignmentsCompleted" to 0,
+          "practicalAssignmentsTotal" to programme.practicalAssignmentsCount.coerceIn(0, 200),
+          "scheduleHistory" to listOf("${JyCatalogDefaults.todayIsoDate()}: Enrolled in ${trainingSessionLabel.ifBlank { session }} ($effectiveStart -> $effectiveEnd)"),
+          "completionConfirmedAt" to "",
+          "completionConfirmedByUid" to "",
+          "totalFeeNaira" to programme.feeNaira,
+          "amountPaidNaira" to 0L,
+          "status" to "active",
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.set(
+        notifRef,
+        mapOf(
+          "userId" to studentUid,
+          "title" to "Course Enrolment Confirmed",
+          "message" to "Enrolled in ${programme.title} ($trainingLocation, ${trainingSessionLabel.ifBlank { session }}). Training dates: $effectiveStart to $effectiveEnd.",
+          "type" to "schedule",
+          "programmeId" to programme.id,
+          "isRead" to false,
+          "createdAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.commit().await()
       Result.success(docRef.id)
     } catch (e: CancellationException) {
       throw e
@@ -278,16 +483,20 @@ class CourseAndAcademicRepository(
   suspend fun updateEnrollmentStatus(enrollmentId: String, status: String): Result<Unit> {
     val adminCheck = requireAdminAccess()
     if (adminCheck.isFailure) return Result.failure(adminCheck.exceptionOrNull()!!)
+    val adminUid = adminCheck.getOrThrow()
     val docRef = db.collection("enrollments").document(enrollmentId)
     return try {
-      docRef
-        .update(
-          mapOf(
-            "status" to status,
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
+      val updates =
+        mutableMapOf<String, Any>(
+          "status" to status,
+          "updatedAt" to FieldValue.serverTimestamp(),
         )
-        .await()
+      if (status == "completed" || status == "graduated") {
+        updates["trainingStatus"] = "completed"
+        updates["completionConfirmedAt"] = JyCatalogDefaults.todayIsoDate()
+        updates["completionConfirmedByUid"] = adminUid
+      }
+      docRef.update(updates).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -531,6 +740,8 @@ class CourseAndAcademicRepository(
     studentIdNumber: String,
     programmeId: String,
     programmeTitle: String,
+    courseDuration: String = "",
+    trainingLocation: String = JyCatalogDefaults.LOCATION_ABUJA,
     graduationDate: String,
     signatoryName: String,
     signatoryTitle: String,
@@ -550,6 +761,8 @@ class CourseAndAcademicRepository(
           "studentIdNumber" to studentIdNumber,
           "programmeId" to programmeId,
           "programmeTitle" to programmeTitle,
+          "courseDuration" to courseDuration.trim(),
+          "trainingLocation" to trainingLocation.trim().ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
           "graduationDate" to graduationDate,
           "verificationCode" to code,
           "signatoryName" to signatoryName,
@@ -564,8 +777,9 @@ class CourseAndAcademicRepository(
         mapOf(
           "userId" to studentUid,
           "title" to "Certificate Ready",
-          "message" to "Your graduation certificate for $programmeTitle is ready to download.",
+          "message" to "Your graduation certificate for $programmeTitle (Code: $code) is ready to view, download, and print.",
           "type" to "certificate",
+          "programmeId" to programmeId,
           "isRead" to false,
           "createdAt" to FieldValue.serverTimestamp(),
         ),
@@ -576,6 +790,28 @@ class CourseAndAcademicRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.CREATE, certRef.path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun verifyCertificateByCode(code: String): Result<Certificate?> {
+    requireUserId()
+    val clean = code.trim().uppercase()
+    if (clean.length < 4) return Result.failure(IllegalArgumentException("Enter a valid verification code."))
+    return try {
+      val snap =
+        db.collection("certificates")
+          .whereEqualTo("verificationCode", clean)
+          .limit(1)
+          .get()
+          .await()
+      val cert =
+        snap.documents.firstOrNull()?.toObject(
+          Certificate::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
+      Result.success(cert)
+    } catch (e: Exception) {
       Result.failure(e)
     }
   }

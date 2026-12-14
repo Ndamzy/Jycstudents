@@ -385,32 +385,33 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     val profileRepo = ProfileAndSettingsRepository(firestore)
     val academicRepo = CourseAndAcademicRepository(firestore)
 
-    val regRes =
+    val studentProfile =
+      UserProfile(
+        userId = studentUid,
+        role = "student",
+        studentIdNumber = "JYC-2026-SEC3",
+        fullName = "Amaka Student",
+        gender = "Female",
+        dateOfBirth = "2002-05-10",
+        phoneNumber = "08030001111",
+        email = studentEmail,
+        residentialAddress = "Abuja",
+        stateOfOrigin = "FCT Abuja",
+        localGovernmentArea = "AMAC",
+        nextOfKin = "Chidi",
+        nextOfKinPhone = "08030002222",
+        selectedProgrammeId = "basic_computer",
+        selectedProgrammeTitle = "Basic Computer Training",
+        trainingLevel = "Beginner",
+        registrationDate = "2026-11-15",
+        status = "active",
+      )
+    val directStudentRes =
       withTimeout(TIMEOUT_MS) {
-        profileRepo.registerOrCreateUserProfile(
-          UserProfile(
-            userId = studentUid,
-            role = "student",
-            studentIdNumber = "JYC-2026-SEC3",
-            fullName = "Amaka Student",
-            gender = "Female",
-            dateOfBirth = "2002-05-10",
-            phoneNumber = "08030001111",
-            email = studentEmail,
-            residentialAddress = "Abuja",
-            stateOfOrigin = "FCT Abuja",
-            localGovernmentArea = "AMAC",
-            nextOfKin = "Chidi",
-            nextOfKinPhone = "08030002222",
-            selectedProgrammeId = "basic_computer",
-            selectedProgrammeTitle = "Basic Computer Training",
-            trainingLevel = "Beginner",
-            registrationDate = "2026-11-15",
-            status = "active",
-          )
-        )
+        profileRepo.registerOrCreateUserProfile(studentProfile)
       }
-    assertTrue("Student registration must succeed", regRes.isSuccess)
+    assertTrue("Direct client student registration bypassing NIN server endpoint must be denied", directStudentRes.isFailure)
+    seedStudentProfileWithEmulatorOwner(studentProfile)
     assertFalse("Student must NEVER pass isUidAdmin", profileRepo.isUidAdmin(studentUid))
 
     val adminWriteAttempt =
@@ -586,32 +587,31 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
       }
     assertTrue("Student creating self-profile with role=admin must fail", directProfileAdmin.isFailure)
 
-    val legitRes =
+    val legitProfile =
+      UserProfile(
+        userId = attackerUid,
+        role = "student",
+        studentIdNumber = "JYC-ESC-2",
+        fullName = "Attacker User",
+        gender = "Male",
+        dateOfBirth = "2000-01-01",
+        phoneNumber = "08011112222",
+        email = "escalator@test.com",
+        residentialAddress = "Abuja",
+        stateOfOrigin = "FCT Abuja",
+        nextOfKin = "Kin",
+        nextOfKinPhone = "08033334444",
+        selectedProgrammeId = "basic_computer",
+        selectedProgrammeTitle = "Basic Computer",
+        registrationDate = "2026-11-15",
+        status = "active",
+      )
+    val directStudentSelfWrite =
       withTimeout(TIMEOUT_MS) {
-        profileRepo.registerOrCreateUserProfile(
-          profile =
-            UserProfile(
-              userId = attackerUid,
-              role = "student",
-              studentIdNumber = "JYC-ESC-2",
-              fullName = "Attacker User",
-              gender = "Male",
-              dateOfBirth = "2000-01-01",
-              phoneNumber = "08011112222",
-              email = "escalator@test.com",
-              residentialAddress = "Abuja",
-              stateOfOrigin = "FCT Abuja",
-              nextOfKin = "Kin",
-              nextOfKinPhone = "08033334444",
-              selectedProgrammeId = "basic_computer",
-              selectedProgrammeTitle = "Basic Computer",
-              registrationDate = "2026-11-15",
-              status = "active",
-            ),
-          roleOverride = "student",
-        )
+        profileRepo.registerOrCreateUserProfile(profile = legitProfile, roleOverride = "student")
       }
-    assertTrue(legitRes.isSuccess)
+    assertTrue("Direct client student profile creation bypassing NIN backend must be denied", directStudentSelfWrite.isFailure)
+    seedStudentProfileWithEmulatorOwner(legitProfile)
 
     var escalationDenied = false
     try {
@@ -999,6 +999,108 @@ class SingleAdminSecurityTest : FirestoreEmulatorTestBase() {
     assertFalse("Owner without active backend session must remain unverified", vm.isAdminVerified.value)
     assertFalse("Owner must never fall back to instructor", vm.isInstructorVerified.value)
     assertNotNull("Owner cold-start failure must explain re-verification requirement", vm.adminVerificationError.value)
+  }
+
+  // TEST 14: StudentNinClient full HTTP mock flow for 201 registration, 409 duplicate NIN, legacy link, and admin correction
+  @Test
+  fun test14_studentNinClient_mockHttpFlowsAndDuplicateBlocking() = runBlocking {
+    val studentUid = signInTestUser("nin_flow_${UUID.randomUUID()}@test.com")
+    val testNin = "55443322110"
+    var capturedPath = ""
+    var capturedBodyJson: JSONObject? = null
+    var mockCode = 201
+    var mockJson =
+      JSONObject()
+        .put("registered", true)
+        .put("uid", studentUid)
+        .put("studentIdNumber", "JYC-2026-NIN1")
+        .put("ninVerified", true)
+        .put("ninLast4", "2110")
+
+    com.example.data.remote.StudentNinClient.httpClientOverride =
+      OkHttpClient.Builder()
+        .addInterceptor { chain ->
+          val req = chain.request()
+          capturedPath = req.url.encodedPath
+          val sink = Buffer()
+          req.body?.writeTo(sink)
+          capturedBodyJson = JSONObject(sink.readUtf8())
+          Response.Builder()
+            .request(req)
+            .protocol(Protocol.HTTP_1_1)
+            .code(mockCode)
+            .message("OK")
+            .body(mockJson.toString().toResponseBody("application/json".toMediaType()))
+            .build()
+        }
+        .build()
+
+    val profile =
+      UserProfile(
+        userId = studentUid,
+        role = "student",
+        studentIdNumber = "JYC-2026-NIN1",
+        fullName = "Zainab Musa",
+        gender = "Female",
+        dateOfBirth = "2002-08-19",
+        phoneNumber = "08031114455",
+        email = "zainab@example.com",
+        residentialAddress = "Old Dagbadna, Karu, Nasarawa State",
+        stateOfOrigin = "Nasarawa",
+        localGovernmentArea = "Karu",
+        nextOfKin = "Musa Bello",
+        nextOfKinPhone = "08032225566",
+        selectedProgrammeId = "coding_programme",
+        selectedProgrammeTitle = "Coding Programme",
+        trainingLevel = "Beginner",
+        registrationDate = "2026-12-13",
+      )
+
+    val regRes =
+      com.example.data.remote.StudentNinClient.registerStudentWithNin(
+        profile = profile,
+        rawNin = testNin,
+        firebaseAuth = auth,
+        explicitEndpointOverride = "https://adminauth.jycomputers.invalid",
+      )
+    assertEquals("/students/register-nin", capturedPath)
+    assertEquals(testNin, capturedBodyJson?.optString("nin"))
+    assertTrue(regRes is com.example.data.remote.StudentNinResult.Success)
+
+    mockCode = 409
+    mockJson =
+      JSONObject()
+        .put("code", "DUPLICATE_NIN")
+        .put("error", "A student account with this National Identification Number (NIN) is already registered.")
+    val dupRes =
+      com.example.data.remote.StudentNinClient.registerStudentWithNin(
+        profile = profile,
+        rawNin = testNin,
+        firebaseAuth = auth,
+        explicitEndpointOverride = "https://adminauth.jycomputers.invalid",
+      )
+    assertTrue(dupRes is com.example.data.remote.StudentNinResult.DuplicateNin)
+    assertFalse((dupRes as com.example.data.remote.StudentNinResult.DuplicateNin).message.contains(testNin))
+
+    mockCode = 200
+    mockJson =
+      JSONObject()
+        .put("corrected", true)
+        .put("uid", studentUid)
+        .put("ninVerified", true)
+        .put("ninLast4", "9999")
+        .put("previousNinCleared", true)
+    val corrRes =
+      com.example.data.remote.StudentNinClient.correctStudentNinAdmin(
+        targetUid = studentUid,
+        newNin = "77889909999",
+        reason = "NIMC slip verified",
+        firebaseAuth = auth,
+        explicitEndpointOverride = "https://adminauth.jycomputers.invalid",
+      )
+    assertEquals("/admin/students/nin-correction", capturedPath)
+    assertTrue(corrRes is com.example.data.remote.StudentNinResult.Success)
+    assertTrue((corrRes as com.example.data.remote.StudentNinResult.Success).previousNinCleared)
   }
 
   private companion object {

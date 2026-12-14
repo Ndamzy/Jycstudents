@@ -21,10 +21,15 @@ const {
   verifySessionToken,
   parseCookies,
   createEmulatorCustomToken,
+  normalizeAndValidateNin,
+  validateAdminSessionSecret,
+  validateNinHmacSecret,
+  computeNinHmac,
 } = require("./crypto-utils");
 const {
   DEFAULT_FIRESTORE_DATABASE_ID,
   sanitizeDeviceInfo,
+  sanitizeScalarString,
   buildAuditDocument,
 } = require("./audit-logger");
 const {
@@ -39,6 +44,7 @@ const DEFAULT_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 const DEFAULT_TRUSTED_PROXY_HOPS = 1;
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_NIN_REGISTER_BODY_BYTES = 512 * 1024;
 
 function parseTrustedProxyHops(raw) {
   if (raw === undefined || raw === null || raw === "") return DEFAULT_TRUSTED_PROXY_HOPS;
@@ -89,9 +95,9 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   if (Buffer.isBuffer(req.rawBody)) {
-    if (req.rawBody.length > MAX_BODY_BYTES) {
+    if (req.rawBody.length > maxBytes) {
       return Promise.reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
     }
     if (req.rawBody.length === 0) {
@@ -110,7 +116,7 @@ function readJsonBody(req) {
 
   if (req.body !== undefined && req.body !== null) {
     if (Buffer.isBuffer(req.body)) {
-      if (req.body.length > MAX_BODY_BYTES) {
+      if (req.body.length > maxBytes) {
         return Promise.reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
       }
       if (req.body.length === 0) return Promise.resolve({});
@@ -122,7 +128,7 @@ function readJsonBody(req) {
       }
     }
     if (typeof req.body === "string") {
-      if (Buffer.byteLength(req.body, "utf8") > MAX_BODY_BYTES) {
+      if (Buffer.byteLength(req.body, "utf8") > maxBytes) {
         return Promise.reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
       }
       if (!req.body.trim()) return Promise.resolve({});
@@ -148,7 +154,7 @@ function readJsonBody(req) {
     const chunks = [];
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
         req.destroy();
         return;
@@ -427,6 +433,7 @@ function createAdminAuthService(options = {}) {
 
   const config = {
     sessionSecret: options.sessionSecret ?? process.env.ADMIN_SESSION_SECRET ?? "",
+    ninHmacSecret: options.ninHmacSecret ?? process.env.NIN_HMAC_SECRET ?? "",
     adminPhoneE164: pinnedPhoneMatches ? OWNER_ADMIN_PHONE_E164 : "",
     adminPasswordHash: options.adminPasswordHash ?? process.env.ADMIN_PASSWORD_HASH ?? "",
     recoveryKeyHash: options.recoveryKeyHash ?? process.env.ADMIN_RECOVERY_KEY_HASH ?? "",
@@ -469,8 +476,7 @@ function createAdminAuthService(options = {}) {
   function isServerConfigured() {
     return (
       pinnedPhoneMatches &&
-      typeof config.sessionSecret === "string" &&
-      config.sessionSecret.length >= 16 &&
+      validateAdminSessionSecret(config.sessionSecret) === null &&
       typeof idTokenVerifier === "function" &&
       typeof customTokenCreator === "function" &&
       store !== null &&
@@ -485,8 +491,9 @@ function createAdminAuthService(options = {}) {
     if (!store) {
       return "Administrator authentication backend persistent store is unavailable.";
     }
-    if (typeof config.sessionSecret !== "string" || config.sessionSecret.length < 16) {
-      return "Administrator backend session secret (ADMIN_SESSION_SECRET) is not configured.";
+    const sessionErr = validateAdminSessionSecret(config.sessionSecret);
+    if (sessionErr) {
+      return sessionErr;
     }
     if (typeof idTokenVerifier !== "function" || typeof customTokenCreator !== "function") {
       return "Firebase Admin SDK authentication bridge is unavailable on the backend.";
@@ -534,11 +541,45 @@ function createAdminAuthService(options = {}) {
     );
   }
 
-  async function recordAudit({ eventType, outcome, phoneMatched = false, usernameMatched = false, details, ip, deviceInfo }) {
+  function getNinConfigError() {
+    if (!store || typeof store.registerStudentWithNin !== "function") {
+      return "Student NIN verification backend persistent store is unavailable.";
+    }
+    if (typeof idTokenVerifier !== "function") {
+      return "Firebase ID token verification backend is unavailable.";
+    }
+    const ninErr = validateNinHmacSecret(config.ninHmacSecret, config.sessionSecret);
+    if (ninErr) {
+      return `${ninErr} Operation is blocked in fail-closed mode.`;
+    }
+    return "Student NIN verification backend is not configured.";
+  }
+
+  function isNinVerificationConfigured() {
+    return (
+      store !== null &&
+      store !== undefined &&
+      typeof store.registerStudentWithNin === "function" &&
+      typeof idTokenVerifier === "function" &&
+      validateNinHmacSecret(config.ninHmacSecret, config.sessionSecret) === null
+    );
+  }
+
+  async function recordAudit({
+    eventType,
+    outcome,
+    phoneMatched = false,
+    usernameMatched = false,
+    targetUid = OWNER_ADMIN_UID,
+    details,
+    ip,
+    deviceInfo,
+  }) {
     const doc = buildAuditDocument({
       eventType,
       outcome,
       phoneMatched: Boolean(phoneMatched || usernameMatched),
+      targetUid,
       reason: details,
       clientIp: ip,
       deviceInfo,
@@ -913,6 +954,7 @@ function createAdminAuthService(options = {}) {
           projectId: config.expectedProjectId,
           databaseId: config.firestoreDatabaseId,
           paymentGatewayConfigured: isPaymentGatewayConfigured(),
+          ninVerificationConfigured: isNinVerificationConfigured(),
         });
       }
 
@@ -1642,6 +1684,409 @@ function createAdminAuthService(options = {}) {
           pendingManualReview: !result.verified,
           gatewayReference: reference,
           message: result.message || (result.verified ? "Verified by payment backend" : "Pending manual verification"),
+        });
+      }
+
+      // 7A. POST /students/register-nin — Atomic student registration with compulsory unique 11-digit NIN
+      if (req.method === "POST" && urlPath === "/students/register-nin") {
+        if (!isNinVerificationConfigured()) {
+          return sendJson(res, 503, {
+            code: "NIN_SERVICE_UNAVAILABLE",
+            error: getNinConfigError(),
+          });
+        }
+
+        const body = await readJsonBody(req, MAX_NIN_REGISTER_BODY_BYTES);
+        const deviceInfo = sanitizeDeviceInfo(body.deviceInfo, req);
+        const tokenCheck = await verifyFirebaseTokenOrFail(req, body);
+        if (!tokenCheck.ok) {
+          return sendJson(res, tokenCheck.statusCode, { error: tokenCheck.error });
+        }
+
+        const callerIsAdmin = validateCustomAdminClaims(tokenCheck.decoded).ok;
+        const requestedTargetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
+        const uid = requestedTargetUid || tokenCheck.decoded.uid;
+
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+          return sendJson(res, 400, { code: "INVALID_TARGET_UID", error: "Invalid target student UID." });
+        }
+        if (!callerIsAdmin && uid !== tokenCheck.decoded.uid) {
+          return sendJson(res, 403, { error: "Forbidden: cannot register another user's profile." });
+        }
+
+        const nin11 = normalizeAndValidateNin(typeof body.nin === "string" ? body.nin : "");
+        if (!nin11) {
+          return sendJson(res, 400, {
+            code: "INVALID_NIN",
+            error: "A valid 11-digit National Identification Number (NIN) is compulsory for registration.",
+          });
+        }
+
+        const str = (v) => (typeof v === "string" ? v.trim() : "");
+        const boundStr = (v, max) => str(v).slice(0, max);
+        const fullName = str(body.fullName);
+        const gender = str(body.gender) || "Male";
+        const dateOfBirth = str(body.dateOfBirth);
+        const phoneNumber = str(body.phoneNumber);
+        const whatsappNumber = boundStr(body.whatsappNumber, 30);
+        const email = str(body.email);
+        const nationality = boundStr(body.nationality, 60) || "Nigerian";
+        const residentialAddress = str(body.residentialAddress);
+        const stateOfOrigin = str(body.stateOfOrigin);
+        const localGovernmentArea = str(body.localGovernmentArea);
+        const highestQualification = boundStr(body.highestQualification, 80);
+        const institutionName = boundStr(body.institutionName, 150);
+        const academicStatus = boundStr(body.academicStatus, 80);
+        const areaOfSpecialization = boundStr(body.areaOfSpecialization, 120);
+        const rawKnowledge = str(body.computerKnowledgeLevel);
+        const computerKnowledgeLevel = ["Beginner", "Intermediate", "Advanced"].includes(rawKnowledge) ? rawKnowledge : "Beginner";
+        const previousTraining = boundStr(body.previousTraining, 200);
+        const existingSkills = boundStr(body.existingSkills, 200);
+        const nextOfKin = str(body.nextOfKin);
+        const nextOfKinRelationship = boundStr(body.nextOfKinRelationship, 60);
+        const nextOfKinPhone = str(body.nextOfKinPhone);
+        const nextOfKinAltPhone = boundStr(body.nextOfKinAltPhone, 30);
+        const guardianName = boundStr(body.guardianName, 120);
+        const guardianPhone = boundStr(body.guardianPhone, 30);
+        const passportPhotoBase64 = typeof body.passportPhotoBase64 === "string" ? body.passportPhotoBase64 : "";
+        const selectedProgrammeId = str(body.selectedProgrammeId);
+        const selectedProgrammeTitle = str(body.selectedProgrammeTitle);
+        const courseCategory = boundStr(body.courseCategory, 80);
+        const rawLevel = str(body.trainingLevel);
+        const trainingLevel = ["Beginner", "Intermediate", "Advanced"].includes(rawLevel) ? rawLevel : "Beginner";
+        const trainingDuration = boundStr(body.trainingDuration, 40);
+        const startDate = boundStr(body.startDate, 40);
+        const expectedEndDate = boundStr(body.expectedEndDate, 40);
+        const trainingSessionId = boundStr(body.trainingSessionId, 128);
+        const trainingSessionLabel = boundStr(body.trainingSessionLabel, 120);
+        const trainingLocation = boundStr(body.trainingLocation, 120);
+        const trainingMode = boundStr(body.trainingMode, 80);
+        const declarationAccepted = body.declarationAccepted === true;
+        const studentIdNumber = str(body.studentIdNumber) || `JYC-${new Date(nowFn()).getUTCFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+        const registrationDate = str(body.registrationDate) || new Date(nowFn()).toISOString().slice(0, 10);
+
+        if (
+          fullName.length < 2 || fullName.length > 120 ||
+          gender.length < 1 || gender.length > 30 ||
+          dateOfBirth.length < 1 || dateOfBirth.length > 30 ||
+          phoneNumber.length < 4 || phoneNumber.length > 30 ||
+          email.length < 3 || email.length > 120 ||
+          residentialAddress.length < 2 || residentialAddress.length > 250 ||
+          stateOfOrigin.length < 2 || stateOfOrigin.length > 60 ||
+          localGovernmentArea.length > 80 ||
+          nextOfKin.length < 2 || nextOfKin.length > 120 ||
+          nextOfKinPhone.length < 4 || nextOfKinPhone.length > 30 ||
+          passportPhotoBase64.length > 350000 ||
+          selectedProgrammeId.length < 1 || selectedProgrammeId.length > 128 ||
+          selectedProgrammeTitle.length < 2 || selectedProgrammeTitle.length > 120 ||
+          studentIdNumber.length < 3 || studentIdNumber.length > 40 ||
+          registrationDate.length < 2 || registrationDate.length > 40
+        ) {
+          return sendJson(res, 400, {
+            code: "INVALID_REGISTRATION_PAYLOAD",
+            error: "Please complete all required student registration fields accurately.",
+          });
+        }
+
+        const approvalStatus = callerIsAdmin && body.approvalStatus === "approved" ? "approved" : "pending";
+        const paymentStatus = callerIsAdmin && ["unpaid", "pending"].includes(body.paymentStatus) ? body.paymentStatus : "unpaid";
+
+        const { ninHmac, ninLast4 } = computeNinHmac(nin11, config.ninHmacSecret);
+        const userProfile = {
+          userId: uid,
+          role: "student",
+          studentIdNumber,
+          fullName,
+          gender,
+          dateOfBirth,
+          phoneNumber,
+          whatsappNumber,
+          email,
+          nationality,
+          residentialAddress,
+          stateOfOrigin,
+          localGovernmentArea,
+          highestQualification,
+          institutionName,
+          academicStatus,
+          areaOfSpecialization,
+          computerKnowledgeLevel,
+          previousTraining,
+          existingSkills,
+          nextOfKin,
+          nextOfKinRelationship,
+          nextOfKinPhone,
+          nextOfKinAltPhone,
+          guardianName,
+          guardianPhone,
+          passportPhotoBase64,
+          selectedProgrammeId,
+          selectedProgrammeTitle,
+          courseCategory,
+          trainingLevel,
+          trainingDuration,
+          startDate,
+          expectedEndDate,
+          trainingSessionId,
+          trainingSessionLabel,
+          trainingLocation,
+          trainingMode,
+          trainingStatus: "upcoming",
+          scheduleHistory: [],
+          declarationAccepted,
+          practicalAssignmentsCompleted: 0,
+          registrationDate,
+          approvalStatus,
+          paymentStatus,
+          courseProgressPercent: 0,
+          status: "active",
+        };
+        const directoryEntry = {
+          userId: uid,
+          fullName,
+          studentIdNumber,
+          role: "student",
+          selectedProgrammeTitle,
+          isOnline: true,
+        };
+        const activityLog = {
+          actorUid: tokenCheck.decoded.uid,
+          actorName: callerIsAdmin ? "Administrator" : fullName,
+          action: "REGISTER_STUDENT_NIN",
+          targetId: uid,
+          details: `Registered ${fullName} (${studentIdNumber}) with verified NIN`,
+        };
+
+        const txRes = await store.registerStudentWithNin({
+          uid,
+          ninHmac,
+          ninLast4,
+          userProfile,
+          directoryEntry,
+          activityLog,
+          nowMs: nowFn(),
+        });
+
+        if (!txRes.ok) {
+          await recordAudit({
+            eventType: txRes.code === "DUPLICATE_NIN" ? "STUDENT_NIN_DUPLICATE_BLOCKED" : "STUDENT_NIN_REJECTED",
+            outcome: "rejected",
+            usernameMatched: callerIsAdmin,
+            targetUid: uid,
+            details: `Blocked student NIN registration (${txRes.code})`,
+            ip,
+            deviceInfo,
+          });
+          return sendJson(res, txRes.statusCode || 409, {
+            code: txRes.code,
+            error: txRes.error,
+          });
+        }
+
+        await recordAudit({
+          eventType: "STUDENT_NIN_REGISTERED",
+          outcome: "success",
+          usernameMatched: callerIsAdmin,
+          targetUid: uid,
+          details: `Completed unique NIN registration for student ${studentIdNumber}`,
+          ip,
+          deviceInfo,
+        });
+
+        return sendJson(res, 201, {
+          registered: true,
+          uid,
+          studentIdNumber,
+          ninVerified: true,
+          ninLast4,
+        });
+      }
+
+      // 7B. POST /students/verify-legacy-nin — One-time NIN linking for legacy student accounts without ninVerified
+      if (req.method === "POST" && urlPath === "/students/verify-legacy-nin") {
+        if (!isNinVerificationConfigured()) {
+          return sendJson(res, 503, {
+            code: "NIN_SERVICE_UNAVAILABLE",
+            error: getNinConfigError(),
+          });
+        }
+
+        const body = await readJsonBody(req);
+        const deviceInfo = sanitizeDeviceInfo(body.deviceInfo, req);
+        const tokenCheck = await verifyFirebaseTokenOrFail(req, body);
+        if (!tokenCheck.ok) {
+          return sendJson(res, tokenCheck.statusCode, { error: tokenCheck.error });
+        }
+
+        const callerIsAdmin = validateCustomAdminClaims(tokenCheck.decoded).ok;
+        const requestedTargetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
+        const uid = requestedTargetUid || tokenCheck.decoded.uid;
+
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+          return sendJson(res, 400, { code: "INVALID_TARGET_UID", error: "Invalid student UID." });
+        }
+        if (!callerIsAdmin && uid !== tokenCheck.decoded.uid) {
+          return sendJson(res, 403, { error: "Forbidden: cannot link NIN for another user." });
+        }
+
+        const nin11 = normalizeAndValidateNin(typeof body.nin === "string" ? body.nin : "");
+        if (!nin11) {
+          return sendJson(res, 400, {
+            code: "INVALID_NIN",
+            error: "Please enter a valid 11-digit National Identification Number (NIN).",
+          });
+        }
+
+        const { ninHmac, ninLast4 } = computeNinHmac(nin11, config.ninHmacSecret);
+        const txRes = await store.linkLegacyStudentNin({
+          uid,
+          ninHmac,
+          ninLast4,
+          activityLog: {
+            actorUid: tokenCheck.decoded.uid,
+            actorName: callerIsAdmin ? "Administrator" : "Student",
+            action: "LEGACY_STUDENT_NIN_LINKED",
+            targetId: uid,
+            details: "Linked verified NIN to existing student account",
+          },
+          nowMs: nowFn(),
+        });
+
+        if (!txRes.ok) {
+          await recordAudit({
+            eventType: txRes.code === "DUPLICATE_NIN" ? "LEGACY_NIN_DUPLICATE_BLOCKED" : "LEGACY_NIN_LINK_REJECTED",
+            outcome: "rejected",
+            usernameMatched: callerIsAdmin,
+            targetUid: uid,
+            details: `Blocked legacy NIN link (${txRes.code})`,
+            ip,
+            deviceInfo,
+          });
+          return sendJson(res, txRes.statusCode || 409, {
+            code: txRes.code,
+            error: txRes.error,
+          });
+        }
+
+        await recordAudit({
+          eventType: "LEGACY_STUDENT_NIN_LINKED",
+          outcome: "success",
+          usernameMatched: callerIsAdmin,
+          targetUid: uid,
+          details: "Legacy student account linked unique NIN successfully",
+          ip,
+          deviceInfo,
+        });
+
+        return sendJson(res, 200, {
+          verified: true,
+          uid,
+          ninVerified: true,
+          ninLast4,
+        });
+      }
+
+      // 7C. POST /admin/students/nin-correction — Owner-Admin-only atomic NIN recovery/correction
+      if (req.method === "POST" && urlPath === "/admin/students/nin-correction") {
+        if (!isNinVerificationConfigured()) {
+          return sendJson(res, 503, {
+            code: "NIN_SERVICE_UNAVAILABLE",
+            error: getNinConfigError(),
+          });
+        }
+
+        const body = await readJsonBody(req);
+        const deviceInfo = sanitizeDeviceInfo(body.deviceInfo, req);
+        const tokenCheck = await verifyFirebaseTokenOrFail(req, body);
+        if (!tokenCheck.ok) {
+          return sendJson(res, tokenCheck.statusCode, { error: tokenCheck.error });
+        }
+
+        const claimCheck = validateCustomAdminClaims(tokenCheck.decoded);
+        if (!claimCheck.ok) {
+          await recordAudit({
+            eventType: "ADMIN_NIN_CORRECTION_DENIED",
+            outcome: "denied",
+            usernameMatched: tokenCheck.decoded.uid === OWNER_ADMIN_UID,
+            targetUid: typeof body.targetUid === "string" ? body.targetUid.trim() : OWNER_ADMIN_UID,
+            details: "Rejected student NIN correction from non-admin caller",
+            ip,
+            deviceInfo,
+          });
+          return sendJson(res, claimCheck.statusCode, {
+            code: claimCheck.code,
+            error: claimCheck.error,
+          });
+        }
+
+        const targetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+          return sendJson(res, 400, { code: "INVALID_TARGET_UID", error: "Valid target student UID is required." });
+        }
+
+        const newNin11 = normalizeAndValidateNin(typeof body.newNin === "string" ? body.newNin : typeof body.nin === "string" ? body.nin : "");
+        if (!newNin11) {
+          return sendJson(res, 400, {
+            code: "INVALID_NIN",
+            error: "Please enter a valid 11-digit National Identification Number (NIN).",
+          });
+        }
+
+        const safeReason = sanitizeScalarString(typeof body.reason === "string" ? body.reason : "", 200) || "Owner administrator NIN correction";
+        if (safeReason.length < 3) {
+          return sendJson(res, 400, {
+            code: "INVALID_REASON",
+            error: "Please provide a brief administrative reason for the NIN correction.",
+          });
+        }
+
+        const { ninHmac: newNinHmac, ninLast4: newNinLast4 } = computeNinHmac(newNin11, config.ninHmacSecret);
+        const txRes = await store.correctStudentNinAdmin({
+          targetUid,
+          newNinHmac,
+          newNinLast4,
+          activityLog: {
+            actorUid: OWNER_ADMIN_UID,
+            actorName: "Owner Administrator",
+            action: "ADMIN_NIN_CORRECTION",
+            targetId: targetUid,
+            details: `Administrator updated student NIN record (${safeReason})`,
+          },
+          nowMs: nowFn(),
+        });
+
+        if (!txRes.ok) {
+          await recordAudit({
+            eventType: "ADMIN_NIN_CORRECTION_FAILED",
+            outcome: "rejected",
+            phoneMatched: true,
+            targetUid,
+            details: `NIN correction rejected (${txRes.code}): ${safeReason}`,
+            ip,
+            deviceInfo,
+          });
+          return sendJson(res, txRes.statusCode || 409, {
+            code: txRes.code,
+            error: txRes.error,
+          });
+        }
+
+        await recordAudit({
+          eventType: "ADMIN_STUDENT_NIN_CORRECTED",
+          outcome: "success",
+          phoneMatched: true,
+          targetUid,
+          details: `Owner administrator corrected student NIN (${safeReason})`,
+          ip,
+          deviceInfo,
+        });
+
+        return sendJson(res, 200, {
+          corrected: true,
+          uid: targetUid,
+          ninVerified: true,
+          ninLast4: newNinLast4,
+          previousNinCleared: Boolean(txRes.previousNinCleared),
         });
       }
 

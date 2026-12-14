@@ -19,6 +19,7 @@ const {
 } = require("./crypto-utils");
 
 const TEST_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef";
+const TEST_NIN_HMAC_SECRET = "nin_hmac_test_secret_0123456789abcdef0123456789abcdef";
 const TEST_ADMIN_PASSWORD = "JyOwner#2026!StrongPassword";
 const TEST_ADMIN_PASSWORD_2 = "JyOwner#2026!RotatedStrong";
 const TEST_RECOVERY_KEY = "JyRecoveryKey-998877665544";
@@ -179,6 +180,7 @@ beforeEach(async () => {
 
   service = createAdminAuthService({
     sessionSecret: TEST_SECRET,
+    ninHmacSecret: TEST_NIN_HMAC_SECRET,
     paymentGatewaySecret: "sk_test_mock_server_only",
     nowFn: () => currentNow,
     maxFailedAttempts: 5,
@@ -1027,4 +1029,589 @@ test("TEST 13: Handler supports pre-parsed Express/Cloud Functions req.body, req
   const resB = await mockB.done;
   assert.equal(resB.statusCode, 400);
 });
+
+function buildStudentPayload(overrides = {}) {
+  return {
+    nin: "12345678901",
+    fullName: "Amina Ibrahim",
+    gender: "Female",
+    dateOfBirth: "2002-07-14",
+    phoneNumber: "08031112222",
+    email: "amina@example.com",
+    residentialAddress: "Plot 12 Karu, Nasarawa State",
+    stateOfOrigin: "Nasarawa",
+    localGovernmentArea: "Karu",
+    nextOfKin: "Musa Ibrahim",
+    nextOfKinPhone: "08039998888",
+    passportPhotoBase64: "data:image/jpeg;base64,AAAA",
+    selectedProgrammeId: "coding_programme",
+    selectedProgrammeTitle: "Coding Programme",
+    trainingLevel: "Beginner",
+    studentIdNumber: "JYC-2026-4411",
+    registrationDate: "2026-12-13",
+    ...overrides,
+  };
+}
+
+test("TEST 14: NIN endpoints fail closed (503) if NIN_HMAC_SECRET is unset, while Admin login remains operational", async () => {
+  const noNinService = createAdminAuthService({
+    sessionSecret: TEST_SECRET,
+    ninHmacSecret: "",
+    store: sharedStore,
+    idTokenVerifier: makeVerifier(),
+    async customTokenCreator(uid, claims) {
+      return `custom_jwt.${Buffer.from(JSON.stringify({ uid, claims })).toString("base64url")}.sig`;
+    },
+    firebaseBridge: {
+      mode: "test-stub",
+      verifyIdToken: makeVerifier(),
+      async ensureOwnerAdminClaims() {},
+      async revokeRefreshTokens() {},
+    },
+  });
+  const noNinServer = noNinService.createHttpServer();
+  await new Promise((resolve) => noNinServer.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${noNinServer.address().port}`;
+  try {
+    const health = await (await fetch(`${url}/health`)).json();
+    assert.equal(health.configured, true);
+    assert.equal(health.ninVerificationConfigured, false);
+
+    const adminLogin = await fetch(`${url}/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
+    });
+    assert.equal(adminLogin.status, 200);
+
+    const regNin = await fetch(`${url}/students/register-nin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+      body: JSON.stringify(buildStudentPayload()),
+    });
+    assert.equal(regNin.status, 503);
+    const regJson = await regNin.json();
+    assert.equal(regJson.code, "NIN_SERVICE_UNAVAILABLE");
+  } finally {
+    noNinServer.closeAllConnections?.();
+    await new Promise((resolve) => noNinServer.close(resolve));
+  }
+});
+
+test("TEST 15: Compulsory 11-digit NIN validation, unique student registration, 409 duplicate blocking, concurrency race safety, and zero raw NIN exposure", async () => {
+  const unauth = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(buildStudentPayload()),
+  });
+  assert.equal(unauth.status, 401);
+
+  for (const badNin of ["", "1234567890", "123456789012", "1234567890A", "123 456 78901"]) {
+    const badRes = await fetch(`${baseUrl}/students/register-nin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+      body: JSON.stringify(buildStudentPayload({ nin: badNin })),
+    });
+    assert.equal(badRes.status, 400);
+    const badJson = await badRes.json();
+    assert.equal(badJson.code, "INVALID_NIN");
+  }
+
+  const rawNin = "51928374650";
+  const crossUserAttempt = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+    body: JSON.stringify(buildStudentPayload({ targetUid: "other_student_456", nin: rawNin })),
+  });
+  assert.equal(crossUserAttempt.status, 403);
+
+  // Race two students registering simultaneously with the exact same NIN
+  const [raceA, raceB] = await Promise.all([
+    fetch(`${baseUrl}/students/register-nin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+      body: JSON.stringify(buildStudentPayload({ nin: rawNin, studentIdNumber: "JYC-2026-8801" })),
+    }),
+    fetch(`${baseUrl}/students/register-nin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer other_student_token" },
+      body: JSON.stringify(buildStudentPayload({ nin: rawNin, fullName: "Other User", email: "other@example.com", studentIdNumber: "JYC-2026-8802" })),
+    }),
+  ]);
+  const raceStatuses = [raceA.status, raceB.status].sort((a, b) => a - b);
+  assert.deepEqual(raceStatuses, [201, 409]);
+
+  // Verify duplicate check fails reliably on subsequent attempt
+  const dupRes = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer valid_custom_admin_token" },
+    body: JSON.stringify(buildStudentPayload({ targetUid: "third_student_789", nin: rawNin, studentIdNumber: "JYC-2026-8803" })),
+  });
+  assert.equal(dupRes.status, 409);
+  const dupJson = await dupRes.json();
+  assert.equal(dupJson.code, "DUPLICATE_NIN");
+
+  // Confirm zero raw NIN or HMAC leakage in directory, user docs, activity logs, or audit logs
+  const snapshotJson = JSON.stringify({
+    users: Array.from(sharedStore.users?.entries?.() || []),
+    directory: Array.from(sharedStore.directory?.entries?.() || []),
+    activityLogs: await sharedStore.listActivityLogs(),
+    auditLogs: await service.getAuditLogs(100),
+  });
+  assert.ok(!snapshotJson.includes(rawNin), "Raw 11-digit NIN must NEVER be stored or logged anywhere");
+});
+
+test("TEST 16: Legacy student one-time NIN linking preserves existing studentId/records and rejects duplicate or repeat linking", async () => {
+  sharedStore.seedUserProfile("legacy_stu_1", {
+    userId: "legacy_stu_1",
+    role: "student",
+    studentIdNumber: "JYC-2024-LEGACY1",
+    fullName: "Legacy Student",
+    gender: "Male",
+    dateOfBirth: "2001-03-10",
+    phoneNumber: "08022223333",
+    email: "legacy@example.com",
+    residentialAddress: "Jikwoyi Abuja",
+    stateOfOrigin: "FCT Abuja",
+    localGovernmentArea: "AMAC",
+    nextOfKin: "Grace",
+    nextOfKinPhone: "08024445555",
+    selectedProgrammeId: "diploma_1",
+    selectedProgrammeTitle: "Diploma 1",
+    trainingLevel: "Intermediate",
+    registrationDate: "2024-09-01",
+    approvalStatus: "approved",
+    paymentStatus: "paid",
+    courseProgressPercent: 75,
+    status: "active",
+    createdAt: new Date(currentNow - 86_400_000),
+    updatedAt: new Date(currentNow - 86_400_000),
+  });
+  tokenMap.set("legacy_stu_token", {
+    uid: "legacy_stu_1",
+    email: "legacy@example.com",
+    email_verified: true,
+    firebase: { sign_in_provider: "google.com" },
+  });
+
+  // Register a different student with a claimed NIN first
+  const claimedNin = "77112233445";
+  const regFirst = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer other_student_token" },
+    body: JSON.stringify(buildStudentPayload({ nin: claimedNin })),
+  });
+  assert.equal(regFirst.status, 201);
+
+  // Legacy student cannot claim an already-used NIN
+  const legacyDup = await fetch(`${baseUrl}/students/verify-legacy-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer legacy_stu_token" },
+    body: JSON.stringify({ nin: claimedNin }),
+  });
+  assert.equal(legacyDup.status, 409);
+
+  // Legacy student links a fresh unique NIN
+  const uniqueLegacyNin = "99887766551";
+  const legacyOk = await fetch(`${baseUrl}/students/verify-legacy-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer legacy_stu_token" },
+    body: JSON.stringify({ nin: uniqueLegacyNin }),
+  });
+  assert.equal(legacyOk.status, 200);
+  const okJson = await legacyOk.json();
+  assert.equal(okJson.verified, true);
+  assert.equal(okJson.ninLast4, "6551");
+
+  const updatedProfile = await sharedStore.getUserProfile("legacy_stu_1");
+  assert.equal(updatedProfile.studentIdNumber, "JYC-2024-LEGACY1");
+  assert.equal(updatedProfile.courseProgressPercent, 75);
+  assert.equal(updatedProfile.paymentStatus, "paid");
+  assert.equal(updatedProfile.ninVerified, true);
+  assert.equal(updatedProfile.ninLast4, "6551");
+
+  // Second self-link attempt is blocked
+  const repeatAttempt = await fetch(`${baseUrl}/students/verify-legacy-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer legacy_stu_token" },
+    body: JSON.stringify({ nin: "11223344556" }),
+  });
+  assert.equal(repeatAttempt.status, 409);
+  const repeatJson = await repeatAttempt.json();
+  assert.equal(repeatJson.code, "STUDENT_ALREADY_VERIFIED");
+});
+
+test("TEST 17: Owner-Admin NIN correction enforces custom-token admin claims, releases old NIN lock, and blocks collision", async () => {
+  const originalNinA = "41002200331";
+  const originalNinB = "41002200332";
+  const replacementNinA = "41002200999";
+
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/students/register-nin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+        body: JSON.stringify(buildStudentPayload({ nin: originalNinA })),
+      })
+    ).status,
+    201
+  );
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/students/register-nin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer other_student_token" },
+        body: JSON.stringify(buildStudentPayload({ nin: originalNinB, email: "other@example.com" })),
+      })
+    ).status,
+    201
+  );
+
+  // Student cannot call admin NIN correction endpoint
+  const studentDenied = await fetch(`${baseUrl}/admin/students/nin-correction`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+    body: JSON.stringify({ targetUid: "student_uid_123", newNin: replacementNinA, reason: "Self edit" }),
+  });
+  assert.equal(studentDenied.status, 403);
+
+  // Admin cannot overwrite student A with student B's active NIN
+  const collisionRes = await fetch(`${baseUrl}/admin/students/nin-correction`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer valid_custom_admin_token" },
+    body: JSON.stringify({
+      targetUid: "student_uid_123",
+      newNin: originalNinB,
+      reason: "Attempt collision",
+    }),
+  });
+  assert.equal(collisionRes.status, 409);
+
+  // Owner Admin successfully corrects Student A NIN
+  const adminOk = await fetch(`${baseUrl}/admin/students/nin-correction`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer valid_custom_admin_token" },
+    body: JSON.stringify({
+      targetUid: "student_uid_123",
+      newNin: replacementNinA,
+      reason: "Corrected NIN typo after reviewing verified NIMC slip",
+    }),
+  });
+  assert.equal(adminOk.status, 200);
+  const okJson = await adminOk.json();
+  assert.equal(okJson.corrected, true);
+  assert.equal(okJson.ninLast4, "0999");
+  assert.equal(okJson.previousNinCleared, true);
+
+  // Old NIN lock was released cleanly so a new student can now register with originalNinA
+  tokenMap.set("third_student_token", {
+    uid: "third_stu_uid",
+    email: "third@example.com",
+    email_verified: true,
+    firebase: { sign_in_provider: "google.com" },
+  });
+  const reuseOldRes = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer third_student_token" },
+    body: JSON.stringify(buildStudentPayload({ nin: originalNinA, email: "third@example.com" })),
+  });
+  assert.equal(reuseOldRes.status, 201);
+
+  const logsText = JSON.stringify(await service.getAuditLogs(100));
+  assert.ok(!logsText.includes(originalNinA));
+  assert.ok(!logsText.includes(originalNinB));
+  assert.ok(!logsText.includes(replacementNinA));
+});
+
+test("TEST 18: registerStudentWithNin rejects any pre-existing /users/{uid} profile with 409 USER_ALREADY_REGISTERED while legacy linking remains intact", async () => {
+  sharedStore.seedUserProfile("legacy_unverified_uid", {
+    userId: "legacy_unverified_uid",
+    role: "student",
+    studentIdNumber: "JYC-2024-9001",
+    fullName: "Amina Ibrahim",
+    gender: "Female",
+    dateOfBirth: "2000-05-12",
+    phoneNumber: "08051112222",
+    email: "amina@example.com",
+    residentialAddress: "Shop 4 Area, Jikwoyi, Abuja",
+    stateOfOrigin: "FCT Abuja",
+    localGovernmentArea: "AMAC",
+    nextOfKin: "Ibrahim Musa",
+    nextOfKinPhone: "08053334444",
+    selectedProgrammeId: "diploma_1",
+    selectedProgrammeTitle: "Diploma 1",
+    trainingLevel: "Advanced",
+    registrationDate: "2024-06-01",
+    approvalStatus: "approved",
+    paymentStatus: "paid",
+    courseProgressPercent: 85,
+    ninVerified: false,
+    status: "active",
+  });
+  tokenMap.set("legacy_unverified_token", {
+    uid: "legacy_unverified_uid",
+    email: "amina@example.com",
+    email_verified: true,
+    firebase: { sign_in_provider: "google.com" },
+  });
+
+  const attemptedNin = "60708090123";
+  const regBlocked = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer legacy_unverified_token" },
+    body: JSON.stringify(
+      buildStudentPayload({
+        nin: attemptedNin,
+        fullName: "Overwrite Attempt",
+        studentIdNumber: "JYC-2026-9999",
+      })
+    ),
+  });
+  assert.equal(regBlocked.status, 409);
+  const blockedJson = await regBlocked.json();
+  assert.equal(blockedJson.code, "USER_ALREADY_REGISTERED");
+
+  // Existing profile fields remain untouched and attemptedNin was NOT claimed
+  const preservedProfile = await sharedStore.getUserProfile("legacy_unverified_uid");
+  assert.equal(preservedProfile.fullName, "Amina Ibrahim");
+  assert.equal(preservedProfile.studentIdNumber, "JYC-2024-9001");
+  assert.equal(preservedProfile.approvalStatus, "approved");
+  assert.equal(preservedProfile.paymentStatus, "paid");
+  assert.equal(preservedProfile.courseProgressPercent, 85);
+  assert.equal(preservedProfile.ninVerified, false);
+
+  // Dedicated legacy NIN linking still works and preserves all existing fields
+  const legacyLink = await fetch(`${baseUrl}/students/verify-legacy-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer legacy_unverified_token" },
+    body: JSON.stringify({ nin: attemptedNin }),
+  });
+  assert.equal(legacyLink.status, 200);
+  const linkedProfile = await sharedStore.getUserProfile("legacy_unverified_uid");
+  assert.equal(linkedProfile.studentIdNumber, "JYC-2024-9001");
+  assert.equal(linkedProfile.approvalStatus, "approved");
+  assert.equal(linkedProfile.paymentStatus, "paid");
+  assert.equal(linkedProfile.courseProgressPercent, 85);
+  assert.equal(linkedProfile.ninVerified, true);
+  assert.equal(linkedProfile.ninLast4, "0123");
+});
+
+test("TEST 19: Audit and activity logs recursively redact standalone and labeled 11-digit NINs, nested metadata, and admin correction reasons", async () => {
+  const { buildAuditDocument, sanitizeScalarString, stripSensitiveFieldsDeep } = require("./audit-logger");
+
+  // 1. Unit assertions on bare 11-digit sequences, labeled NINs, boundary truncation, and nested structures
+  const boundaryInput = `${"A".repeat(235)} 12345678901 trailing`;
+  const boundarySanitized = sanitizeScalarString(boundaryInput, 240);
+  assert.ok(!boundarySanitized.includes("12345678901"), "Boundary truncation must never leak partial raw NIN digits");
+  assert.ok(!boundarySanitized.includes("12345"), "Must redact before slicing to maxLen");
+
+  const strippedDeep = stripSensitiveFieldsDeep({
+    actorName: "Admin",
+    details: "Moved from 11223344556 to NIN: 66778899001",
+    nested: {
+      note: "(33445566778)",
+      numericLeak: 44556677889,
+      list: ["prefix 99887766554 suffix"],
+      rawNin: "should_be_removed",
+      studentNin: "should_also_be_removed",
+      timestampMs: 1700000000000, // 13 digits should remain intact
+    },
+  });
+  const deepStr = JSON.stringify(strippedDeep);
+  for (const leak of ["11223344556", "66778899001", "33445566778", "44556677889", "99887766554", "should_be_removed"]) {
+    assert.ok(!deepStr.includes(leak), `Deep sanitizer leaked ${leak}`);
+  }
+  assert.equal(strippedDeep.nested.timestampMs, 1700000000000);
+  assert.equal(strippedDeep.nested.rawNin, undefined);
+  assert.equal(strippedDeep.nested.studentNin, undefined);
+
+  const auditDoc = buildAuditDocument({
+    eventType: "ADMIN_STUDENT_NIN_CORRECTED",
+    outcome: "success",
+    reason: "Updated record from 10203040506 per NIMC slip",
+    deviceInfo: {
+      platform: "android",
+      model: "Pixel 10203040507",
+      nested: { note: "nin_10203040508", items: [10203040509] },
+    },
+  });
+  const auditStr = JSON.stringify(auditDoc);
+  for (const leak of ["10203040506", "10203040507", "10203040508", "10203040509"]) {
+    assert.ok(!auditStr.includes(leak), `Audit doc leaked ${leak}`);
+  }
+
+  // 2. End-to-end HTTP /admin/students/nin-correction with raw 11-digit reason
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/students/register-nin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+        body: JSON.stringify(buildStudentPayload({ nin: "71727374750" })),
+      })
+    ).status,
+    201
+  );
+
+  const bareReasonNin = "71727374751";
+  const labeledReasonNin = "71727374752";
+  const newTargetNin = "71727374753";
+  const corrRes = await fetch(`${baseUrl}/admin/students/nin-correction`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer valid_custom_admin_token" },
+    body: JSON.stringify({
+      targetUid: "student_uid_123",
+      newNin: newTargetNin,
+      reason: `Replaced ${bareReasonNin} (NIN: ${labeledReasonNin}) after verification`,
+    }),
+  });
+  assert.equal(corrRes.status, 200);
+
+  const allAuditText = JSON.stringify(await service.getAuditLogs(100));
+  const allActivityText = JSON.stringify(await sharedStore.listActivityLogs());
+  for (const rawSeq of ["71727374750", bareReasonNin, labeledReasonNin, newTargetNin]) {
+    assert.ok(!allAuditText.includes(rawSeq), `Audit logs leaked ${rawSeq}`);
+    assert.ok(!allActivityText.includes(rawSeq), `Activity logs leaked ${rawSeq}`);
+  }
+  assert.ok(allAuditText.includes("[REDACTED]"));
+  assert.ok(allActivityText.includes("[REDACTED]"));
+});
+
+test("TEST 20: Enforces >= 32-char non-placeholder secrets and rejects NIN_HMAC_SECRET == ADMIN_SESSION_SECRET", async () => {
+  const { computeNinHmac, validateNinHmacSecret, validateAdminSessionSecret } = require("./crypto-utils");
+
+  assert.throws(() => computeNinHmac("12345678901", "too_short_24_characters!"), /32 characters/);
+  assert.throws(() => computeNinHmac("12345678901", "REPLACE_WITH_SEPARATE_64_HEX_CHAR_NIN_HMAC_SECRET"), /placeholder/i);
+  assert.ok(validateNinHmacSecret(TEST_SECRET, TEST_SECRET)?.includes("distinct"));
+  assert.ok(validateAdminSessionSecret("short_session_secret_under_32")?.includes("32"));
+
+  const weakOrSharedConfigs = [
+    { sessionSecret: TEST_SECRET, ninHmacSecret: "short_secret_24_chars_ab" },
+    { sessionSecret: TEST_SECRET, ninHmacSecret: "REPLACE_WITH_64_HEX_CHAR_NIN_HMAC_SECRET" },
+    { sessionSecret: TEST_SECRET, ninHmacSecret: TEST_SECRET },
+  ];
+
+  for (const cfg of weakOrSharedConfigs) {
+    const svc = createAdminAuthService({
+      ...cfg,
+      store: sharedStore,
+      idTokenVerifier: makeVerifier(),
+      async customTokenCreator(uid, claims) {
+        return `custom_jwt.${Buffer.from(JSON.stringify({ uid, claims })).toString("base64url")}.sig`;
+      },
+      firebaseBridge: {
+        mode: "test-stub",
+        verifyIdToken: makeVerifier(),
+        async ensureOwnerAdminClaims() {},
+        async revokeRefreshTokens() {},
+      },
+    });
+    const srv = svc.createHttpServer();
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const health = await (await fetch(`${url}/health`)).json();
+      assert.equal(health.configured, true);
+      assert.equal(health.ninVerificationConfigured, false);
+
+      const adminLogin = await fetch(`${url}/admin/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
+      });
+      assert.equal(adminLogin.status, 200);
+
+      for (const path of ["/students/register-nin", "/students/verify-legacy-nin", "/admin/students/nin-correction"]) {
+        const res = await fetch(`${url}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+          body: JSON.stringify(buildStudentPayload()),
+        });
+        assert.equal(res.status, 503, `Expected 503 for ${path}`);
+        const json = await res.json();
+        assert.equal(json.code, "NIN_SERVICE_UNAVAILABLE");
+      }
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  }
+
+  // Weak ADMIN_SESSION_SECRET (< 32 chars) fails closed on /admin/login
+  const weakSessionSvc = createAdminAuthService({
+    sessionSecret: "weak_session_secret_16chars",
+    ninHmacSecret: TEST_NIN_HMAC_SECRET,
+    store: sharedStore,
+    idTokenVerifier: makeVerifier(),
+    async customTokenCreator() {
+      return "tok";
+    },
+    firebaseBridge: {
+      mode: "test-stub",
+      verifyIdToken: makeVerifier(),
+      async ensureOwnerAdminClaims() {},
+      async revokeRefreshTokens() {},
+    },
+  });
+  const weakSrv = weakSessionSvc.createHttpServer();
+  await new Promise((resolve) => weakSrv.listen(0, "127.0.0.1", resolve));
+  try {
+    const loginRes = await fetch(`http://127.0.0.1:${weakSrv.address().port}/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD }),
+    });
+    assert.equal(loginRes.status, 503);
+  } finally {
+    weakSrv.closeAllConnections?.();
+    await new Promise((resolve) => weakSrv.close(resolve));
+  }
+});
+
+test("TEST 21: /students/register-nin persists extended training/academic/guardian metadata without exposing raw NIN", async () => {
+  const rawNin = "55443322119";
+  const res = await fetch(`${baseUrl}/students/register-nin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer student_token" },
+    body: JSON.stringify(
+      buildStudentPayload({
+        nin: rawNin,
+        whatsappNumber: "08031112222",
+        nationality: "Nigerian",
+        highestQualification: "OND / NCE",
+        institutionName: "Federal Polytechnic Nasarawa",
+        academicStatus: "Active Student",
+        areaOfSpecialization: "Software Engineering",
+        computerKnowledgeLevel: "Intermediate",
+        nextOfKinRelationship: "Guardian",
+        nextOfKinAltPhone: "08037776655",
+        guardianName: "Suleiman Ibrahim",
+        guardianPhone: "08037776655",
+        courseCategory: "Software",
+        trainingDuration: "6 Months",
+        startDate: "2026-12-20",
+        expectedEndDate: "2027-06-20",
+        trainingSessionId: "abuja_morning",
+        trainingSessionLabel: "MORNING SESSION (9:00 AM – 11:00 AM)",
+        trainingLocation: "Head Office – FCT Abuja",
+        trainingMode: "Physical Training (On-Site)",
+        declarationAccepted: true,
+      })
+    ),
+  });
+  assert.equal(res.status, 201);
+  const profile = await sharedStore.getUserProfile("student_uid_123");
+  assert.equal(profile.whatsappNumber, "08031112222");
+  assert.equal(profile.highestQualification, "OND / NCE");
+  assert.equal(profile.trainingLocation, "Head Office – FCT Abuja");
+  assert.equal(profile.trainingSessionId, "abuja_morning");
+  assert.equal(profile.startDate, "2026-12-20");
+  assert.equal(profile.expectedEndDate, "2027-06-20");
+  assert.equal(profile.trainingStatus, "upcoming");
+  assert.equal(profile.declarationAccepted, true);
+  assert.equal(profile.ninVerified, true);
+  assert.equal(profile.ninLast4, "2119");
+  assert.ok(!JSON.stringify(profile).includes(rawNin));
+});
+
+
 

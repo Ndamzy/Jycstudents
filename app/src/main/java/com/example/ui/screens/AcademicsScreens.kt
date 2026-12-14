@@ -20,6 +20,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Grade
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -36,8 +38,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +76,7 @@ import com.example.ui.theme.JyEmerald
 import com.example.ui.theme.JyEmeraldContainer
 import com.example.ui.theme.JyGold
 import com.example.ui.theme.JyGoldContainer
+import com.example.ui.theme.JyRoyalBlue
 import com.example.util.ExportAndPdfUtil
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,9 +111,10 @@ fun AttendanceScreen(
   }
 
   val presentCount = attendance.count { it.status == "present" }
+  val excusedCount = attendance.count { it.status == "excused" }
   val lateCount = attendance.count { it.status == "late" }
   val total = attendance.size
-  val rate = if (total == 0) 100 else (((presentCount + lateCount) * 100f) / total).toInt()
+  val rate = if (total == 0) 100 else (((presentCount + excusedCount + lateCount) * 100f) / total).toInt()
 
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("attendance_list"),
@@ -119,8 +125,8 @@ fun AttendanceScreen(
       JyGradientHeaderCard(
         title = if (isStaff) "Class Attendance Roll" else "My Attendance",
         subtitle =
-          if (isStaff) "Mark daily attendance for enrolled students"
-          else "Present: $presentCount • Late: $lateCount • Total Classes: $total",
+          if (isStaff) "Mark daily attendance (Present, Absent, Excused) for enrolled students"
+          else "Present: $presentCount • Excused: $excusedCount • Total Classes: $total",
         badgeText = "$rate% Rate",
       ) {
         Spacer(modifier = Modifier.height(10.dp))
@@ -208,7 +214,7 @@ fun AttendanceScreen(
               )
               Spacer(modifier = Modifier.height(8.dp))
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("present", "late", "absent").forEach { st ->
+                listOf("present", "absent", "excused").forEach { st ->
                   FilterChip(
                     selected = currentStatus == st,
                     onClick = {
@@ -264,6 +270,7 @@ fun AttendanceScreen(
             val (bg, fg) =
               when (rec.status) {
                 "present" -> JyEmeraldContainer to JyEmerald
+                "excused" -> JyRoyalBlue.copy(alpha = 0.14f) to JyRoyalBlue
                 "late" -> JyGoldContainer to JyGold
                 else -> JyCrimsonContainer to JyCrimson
               }
@@ -421,10 +428,15 @@ fun CertificatesScreen(
   programmes: List<Programme>,
   isBusy: Boolean,
   onIssueCertificate: (String, String, String, String, String, String) -> Unit,
+  onVerifyCertificateCode: (String, (Certificate?, String?) -> Unit) -> Unit = { _, _ -> },
 ) {
   val context = LocalContext.current
   val isAdmin = activeRole == "admin"
   var showIssueDialog by remember { mutableStateOf(false) }
+  var verifyCodeInput by remember { mutableStateOf("") }
+  var verifiedCert by remember { mutableStateOf<Certificate?>(null) }
+  var verifyMessage by remember { mutableStateOf<String?>(null) }
+  var verifying by remember { mutableStateOf(false) }
 
   if (showIssueDialog && allUsers.isNotEmpty() && programmes.isNotEmpty()) {
     IssueCertificateDialog(
@@ -460,10 +472,106 @@ fun CertificatesScreen(
         JyGradientHeaderCard(
           title = "Official Certificates",
           subtitle =
-            if (isAdmin) "Generate verified PDF graduation certificates for qualified students"
-            else "Download & share your verified JY-Computers certificates",
+            if (isAdmin) "Generate verified PDF graduation certificates & verify authenticity codes"
+            else "Download, print & verify official JY-Computers certificates",
           badgeText = "${certificates.size} Issued",
         )
+      }
+
+      item {
+        Card(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(18.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Certificate Verification Lookup",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+            Text(
+              "Enter an official JY-Computers certificate verification code (e.g., JYC-CERT-...) to confirm authenticity.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              OutlinedTextField(
+                value = verifyCodeInput,
+                onValueChange = { verifyCodeInput = it.uppercase() },
+                label = { Text("Verification Code") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("cert_verify_code_input"),
+              )
+              Button(
+                onClick = {
+                  val code = verifyCodeInput.trim()
+                  if (code.isBlank()) {
+                    verifyMessage = "Enter a verification code first."
+                    verifiedCert = null
+                  } else {
+                    val localMatch = certificates.firstOrNull { it.verificationCode.equals(code, ignoreCase = true) }
+                    if (localMatch != null) {
+                      verifiedCert = localMatch
+                      verifyMessage = null
+                    } else {
+                      verifying = true
+                      verifyMessage = null
+                      verifiedCert = null
+                      onVerifyCertificateCode(code) { cert, err ->
+                        verifying = false
+                        verifiedCert = cert
+                        verifyMessage = err
+                      }
+                    }
+                  }
+                },
+                enabled = !verifying,
+                modifier = Modifier.testTag("cert_verify_button"),
+              ) {
+                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(if (verifying) "Checking..." else "Verify")
+              }
+            }
+            verifiedCert?.let { match ->
+              Surface(
+                color = JyEmeraldContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    "VALID CERTIFICATE CONFIRMED",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = JyEmerald,
+                  )
+                  Text("Student: ${match.studentName} (${match.studentIdNumber})", style = MaterialTheme.typography.bodySmall)
+                  Text("Programme: ${match.programmeTitle}", style = MaterialTheme.typography.bodySmall)
+                  if (match.courseDuration.isNotBlank() || match.trainingLocation.isNotBlank()) {
+                    Text(
+                      "Duration: ${match.courseDuration.ifBlank { "-" }} • Campus: ${match.trainingLocation.ifBlank { JyCatalogDefaults.LOCATION_ABUJA }}",
+                      style = MaterialTheme.typography.bodySmall,
+                    )
+                  }
+                  Text("Graduated: ${match.graduationDate} • Code: ${match.verificationCode}", style = MaterialTheme.typography.bodySmall)
+                }
+              }
+            }
+            verifyMessage?.let { msg ->
+              Text(msg, style = MaterialTheme.typography.bodySmall, color = JyCrimson)
+            }
+          }
+        }
       }
 
       if (certificates.isEmpty()) {
@@ -471,7 +579,7 @@ fun CertificatesScreen(
           EmptyStateCard(
             title = "No Certificates Issued Yet",
             message =
-              if (isAdmin) "Tap + to issue an official graduation certificate for a student."
+              if (isAdmin) "Tap + to issue an official graduation certificate after confirming completion."
               else "Completed programme certificates issued by Administration will appear here.",
             icon = Icons.Filled.WorkspacePremium,
           )
@@ -506,21 +614,41 @@ fun CertificatesScreen(
                   color = JyEmerald,
                 )
               }
+              if (cert.courseDuration.isNotBlank() || cert.trainingLocation.isNotBlank()) {
+                Text(
+                  "Duration: ${cert.courseDuration.ifBlank { "-" }} • Campus: ${cert.trainingLocation.ifBlank { JyCatalogDefaults.LOCATION_ABUJA }}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
               Text(
                 "Graduated: ${cert.graduationDate} • Signed by ${cert.signatoryName} (${cert.signatoryTitle})",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-              Button(
-                onClick = {
-                  val pdf = ExportAndPdfUtil.generateCertificatePdf(context, cert, settings)
-                  ExportAndPdfUtil.shareFile(context, pdf, "application/pdf", "Download / Share Certificate PDF")
-                },
-                modifier = Modifier.fillMaxWidth().testTag("download_cert_${cert.id}"),
-              ) {
-                Icon(Icons.Filled.Download, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Download & Share PDF Certificate")
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                  onClick = {
+                    val pdf = ExportAndPdfUtil.generateCertificatePdf(context, cert, settings)
+                    ExportAndPdfUtil.shareFile(context, pdf, "application/pdf", "Download / Share Certificate PDF")
+                  },
+                  modifier = Modifier.weight(1f).testTag("download_cert_${cert.id}"),
+                ) {
+                  Icon(Icons.Filled.Download, contentDescription = null)
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Share PDF")
+                }
+                OutlinedButton(
+                  onClick = {
+                    val pdf = ExportAndPdfUtil.generateCertificatePdf(context, cert, settings)
+                    ExportAndPdfUtil.printPdfFile(context, pdf, "JY_Certificate_${cert.verificationCode}")
+                  },
+                  modifier = Modifier.testTag("print_cert_${cert.id}"),
+                ) {
+                  Icon(Icons.Filled.Print, contentDescription = null)
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Print PDF")
+                }
               }
             }
           }
@@ -713,6 +841,24 @@ private fun IssueCertificateDialog(
           label = { Text("Graduation Date") },
           singleLine = true,
         )
+        val isCompletionConfirmed =
+          selectedStudent.trainingStatus == "completed" || selectedStudent.status == "graduated"
+        Surface(
+          color = if (isCompletionConfirmed) JyEmeraldContainer else JyGoldContainer,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            if (isCompletionConfirmed) {
+              "Training completion confirmed by Administration."
+            } else {
+              "Completion notice: Student status is '${JyCatalogDefaults.formatTrainingStatusLabel(selectedStudent.trainingStatus)}'. Please confirm training completion in Student Management or Sessions before issuing graduation certificates."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isCompletionConfirmed) JyEmerald else JyGold,
+            modifier = Modifier.padding(10.dp),
+          )
+        }
       }
     },
     confirmButton = {

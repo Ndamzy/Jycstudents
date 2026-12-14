@@ -375,3 +375,346 @@ test("CLOUD FN 5: Emulator end-to-end phone OTP + password login, custom token e
   assert.equal(verifyJson.jySingleAdmin, true);
   assert.equal(verifyJson.role, "admin");
 });
+
+test("CLOUD FN 6: Cloud Function NIN endpoints enforce unique 11-digit NIN, legacy link, and Owner-Admin correction", async () => {
+  const { createCloudFunctionHandler } = require("./index.js");
+  const handler = createCloudFunctionHandler({
+    sessionSecret: TEST_SECRET,
+    ninHmacSecret: "nin_hmac_cf_test_secret_0123456789abcdef0123456789",
+    store: createMemoryBackedStore(),
+    firebaseBridge: {
+      mode: "test-stub",
+      async verifyIdToken(token) {
+        if (token === "stu_token_1") {
+          return { uid: "cf_stu_1", email: "cf1@example.com", email_verified: true, firebase: { sign_in_provider: "google.com" } };
+        }
+        if (token === "stu_token_2") {
+          return { uid: "cf_stu_2", email: "cf2@example.com", email_verified: true, firebase: { sign_in_provider: "google.com" } };
+        }
+        if (token === "owner_admin_token") {
+          return {
+            uid: OWNER_ADMIN_UID,
+            email: OWNER_ADMIN_EMAIL,
+            email_verified: true,
+            [ADMIN_CLAIM_KEY]: true,
+            role: REQUIRED_ADMIN_ROLE,
+            firebase: { sign_in_provider: "custom" },
+          };
+        }
+        throw new Error("Invalid token");
+      },
+      async createCustomToken() {
+        return "custom_tok";
+      },
+      async ensureOwnerAdminClaims() {},
+      async revokeRefreshTokens() {},
+    },
+  });
+
+  const payload = {
+    nin: "65432109876",
+    fullName: "Chinedu Okafor",
+    gender: "Male",
+    dateOfBirth: "2001-01-01",
+    phoneNumber: "08030001111",
+    email: "cf1@example.com",
+    residentialAddress: "Old Dagbadna, Karu, Nasarawa State",
+    stateOfOrigin: "Nasarawa",
+    localGovernmentArea: "Karu",
+    nextOfKin: "Ngozi Okafor",
+    nextOfKinPhone: "08030002222",
+    passportPhotoBase64: "data:image/jpeg;base64,AAAA",
+    selectedProgrammeId: "coding_programme",
+    selectedProgrammeTitle: "Coding Programme",
+    trainingLevel: "Beginner",
+    studentIdNumber: "JYC-2026-7001",
+    registrationDate: "2026-12-13",
+  };
+
+  // First student registers cleanly
+  const req1 = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/students/register-nin",
+    headers: { authorization: "Bearer stu_token_1" },
+    body: payload,
+  });
+  const mock1 = createMockExpressRes();
+  await handler(req1, mock1.res);
+  const out1 = await mock1.done;
+  assert.equal(out1.statusCode, 201);
+  assert.equal(JSON.parse(out1.bodyText).ninLast4, "9876");
+
+  // Second student with same NIN is blocked with 409
+  const req2 = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/students/register-nin",
+    headers: { authorization: "Bearer stu_token_2" },
+    body: { ...payload, email: "cf2@example.com", studentIdNumber: "JYC-2026-7002" },
+  });
+  const mock2 = createMockExpressRes();
+  await handler(req2, mock2.res);
+  const out2 = await mock2.done;
+  assert.equal(out2.statusCode, 409);
+
+  // Owner Admin corrects Student 1 NIN
+  const corrReq = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/admin/students/nin-correction",
+    headers: { authorization: "Bearer owner_admin_token" },
+    body: {
+      targetUid: "cf_stu_1",
+      newNin: "65432109999",
+      reason: "NIMC verification update",
+    },
+  });
+  const mockCorr = createMockExpressRes();
+  await handler(corrReq, mockCorr.res);
+  const outCorr = await mockCorr.done;
+  assert.equal(outCorr.statusCode, 200);
+  assert.equal(JSON.parse(outCorr.bodyText).ninLast4, "9999");
+});
+
+test("CLOUD FN 7: Enforces USER_ALREADY_REGISTERED (409), standalone 11-digit redaction, and >=32-char distinct secrets", async () => {
+  const { createCloudFunctionHandler } = require("./index.js");
+  const store = createMemoryBackedStore({
+    adminCredentials: {
+      phoneNumber: OWNER_ADMIN_PHONE_E164,
+      uid: OWNER_ADMIN_UID,
+      ownerEmail: OWNER_ADMIN_EMAIL,
+      passwordHash: hashSecret(TEST_ADMIN_PASSWORD),
+      enabled: true,
+    },
+  });
+  store.seedUserProfile("cf_legacy_1", {
+    userId: "cf_legacy_1",
+    role: "student",
+    studentIdNumber: "JYC-2024-LEGACY-CF",
+    fullName: "Tunde Ade",
+    ninVerified: false,
+    approvalStatus: "approved",
+    paymentStatus: "paid",
+    courseProgressPercent: 90,
+  });
+
+  const verifier = async (token) => {
+    if (token === "cf_legacy_tok") {
+      return { uid: "cf_legacy_1", email: "tunde@example.com", email_verified: true, firebase: { sign_in_provider: "google.com" } };
+    }
+    if (token === "cf_admin_tok") {
+      return {
+        uid: OWNER_ADMIN_UID,
+        email: OWNER_ADMIN_EMAIL,
+        email_verified: true,
+        [ADMIN_CLAIM_KEY]: true,
+        role: REQUIRED_ADMIN_ROLE,
+        firebase: { sign_in_provider: "custom" },
+      };
+    }
+    throw new Error("Invalid token");
+  };
+
+  const handler = createCloudFunctionHandler({
+    sessionSecret: TEST_SECRET,
+    ninHmacSecret: "nin_hmac_cf_test_secret_0123456789abcdef0123456789",
+    store,
+    firebaseBridge: {
+      mode: "test-stub",
+      verifyIdToken: verifier,
+      async createCustomToken() {
+        return "custom_tok";
+      },
+      async ensureOwnerAdminClaims() {},
+      async revokeRefreshTokens() {},
+    },
+  });
+
+  // 1. Existing unverified /users/{uid} cannot overwrite via /students/register-nin
+  const regReq = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/students/register-nin",
+    headers: { authorization: "Bearer cf_legacy_tok" },
+    body: {
+      nin: "31323334350",
+      fullName: "Overwrite",
+      gender: "Male",
+      dateOfBirth: "2000-01-01",
+      phoneNumber: "08031110000",
+      email: "tunde@example.com",
+      residentialAddress: "Abuja",
+      stateOfOrigin: "FCT Abuja",
+      localGovernmentArea: "AMAC",
+      nextOfKin: "Ade",
+      nextOfKinPhone: "08032220000",
+      selectedProgrammeId: "coding_programme",
+      selectedProgrammeTitle: "Coding Programme",
+      trainingLevel: "Beginner",
+      studentIdNumber: "JYC-2026-NEW",
+      registrationDate: "2026-12-13",
+    },
+  });
+  const regMock = createMockExpressRes();
+  await handler(regReq, regMock.res);
+  const regOut = await regMock.done;
+  assert.equal(regOut.statusCode, 409);
+  assert.equal(JSON.parse(regOut.bodyText).code, "USER_ALREADY_REGISTERED");
+
+  // 2. Legacy link works non-destructively, then admin corrects NIN with bare 11-digit number in reason
+  const linkReq = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/students/verify-legacy-nin",
+    headers: { authorization: "Bearer cf_legacy_tok" },
+    body: { nin: "31323334350" },
+  });
+  const linkMock = createMockExpressRes();
+  await handler(linkReq, linkMock.res);
+  assert.equal((await linkMock.done).statusCode, 200);
+
+  const corrReq = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/admin/students/nin-correction",
+    headers: { authorization: "Bearer cf_admin_tok" },
+    body: {
+      targetUid: "cf_legacy_1",
+      newNin: "31323334359",
+      reason: "Replacing 31323334350 with verified slip",
+    },
+  });
+  const corrMock = createMockExpressRes();
+  await handler(corrReq, corrMock.res);
+  assert.equal((await corrMock.done).statusCode, 200);
+
+  const logsDump = JSON.stringify({
+    auditLogs: await store.listAuditLogs(100),
+    activityLogs: await store.listActivityLogs(),
+  });
+  assert.ok(!logsDump.includes("31323334350"));
+  assert.ok(!logsDump.includes("31323334359"));
+  assert.ok(logsDump.includes("[REDACTED]"));
+
+  // 3. Shared secret between NIN_HMAC_SECRET and ADMIN_SESSION_SECRET fails closed on NIN endpoints (503) while /admin/login works (200)
+  const sharedSecretHandler = createCloudFunctionHandler({
+    sessionSecret: TEST_SECRET,
+    ninHmacSecret: TEST_SECRET,
+    store,
+    firebaseBridge: {
+      mode: "test-stub",
+      verifyIdToken: verifier,
+      async createCustomToken() {
+        return "custom_tok";
+      },
+      async ensureOwnerAdminClaims() {},
+      async revokeRefreshTokens() {},
+    },
+  });
+  const sharedNinReq = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/students/verify-legacy-nin",
+    headers: { authorization: "Bearer cf_legacy_tok" },
+    body: { nin: "41424344450" },
+  });
+  const sharedNinMock = createMockExpressRes();
+  await sharedSecretHandler(sharedNinReq, sharedNinMock.res);
+  const sharedNinOut = await sharedNinMock.done;
+  assert.equal(sharedNinOut.statusCode, 503);
+  assert.equal(JSON.parse(sharedNinOut.bodyText).code, "NIN_SERVICE_UNAVAILABLE");
+
+  const sharedLoginReq = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/admin/login",
+    body: { phoneNumber: OWNER_ADMIN_PHONE_LOCAL, password: TEST_ADMIN_PASSWORD },
+  });
+  const sharedLoginMock = createMockExpressRes();
+  await sharedSecretHandler(sharedLoginReq, sharedLoginMock.res);
+  assert.equal((await sharedLoginMock.done).statusCode, 200);
+});
+
+test("CLOUD FN 8: /students/register-nin persists extended training, academic, and guardian fields while stripping raw NIN", async () => {
+  const { createCloudFunctionHandler } = require("./index.js");
+  const store = createMemoryBackedStore();
+  const handler = createCloudFunctionHandler({
+    sessionSecret: TEST_SECRET,
+    ninHmacSecret: "nin_hmac_cf_test_secret_0123456789abcdef0123456789",
+    store,
+    firebaseBridge: {
+      mode: "test-stub",
+      async verifyIdToken(token) {
+        if (token === "stu_ext_tok") {
+          return { uid: "cf_stu_ext", email: "ext@example.com", email_verified: true, firebase: { sign_in_provider: "google.com" } };
+        }
+        throw new Error("Invalid token");
+      },
+      async createCustomToken() {
+        return "custom_tok";
+      },
+      async ensureOwnerAdminClaims() {},
+      async revokeRefreshTokens() {},
+    },
+  });
+
+  const rawNin = "88776655443";
+  const req = createExpressRequest({
+    method: "POST",
+    path: "/adminAuth/students/register-nin",
+    headers: { authorization: "Bearer stu_ext_tok" },
+    body: {
+      nin: rawNin,
+      fullName: "Ibrahim Musa",
+      gender: "Male",
+      dateOfBirth: "1999-04-10",
+      phoneNumber: "08035556677",
+      whatsappNumber: "08035556677",
+      email: "ext@example.com",
+      nationality: "Nigerian",
+      residentialAddress: "Shop 4 Area, Jikwoyi Phase 3 Extension, FCT Abuja",
+      stateOfOrigin: "FCT Abuja",
+      localGovernmentArea: "AMAC",
+      highestQualification: "HND / B.Sc.",
+      institutionName: "Federal Polytechnic Nasarawa",
+      academicStatus: "Graduated",
+      areaOfSpecialization: "Information Technology",
+      computerKnowledgeLevel: "Intermediate",
+      previousTraining: "None",
+      existingSkills: "Typing",
+      nextOfKin: "Halima Musa",
+      nextOfKinRelationship: "Parent",
+      nextOfKinPhone: "08035558899",
+      nextOfKinAltPhone: "08035550011",
+      guardianName: "Musa Audu",
+      guardianPhone: "08035558899",
+      passportPhotoBase64: "data:image/jpeg;base64,AAAA",
+      selectedProgrammeId: "web_design_development",
+      selectedProgrammeTitle: "Web Design & Development",
+      courseCategory: "Software",
+      trainingLevel: "Intermediate",
+      trainingDuration: "4 Months",
+      startDate: "2026-12-15",
+      expectedEndDate: "2027-04-15",
+      trainingSessionId: "nasarawa_afternoon",
+      trainingSessionLabel: "AFTERNOON SESSION (11:00 AM – 1:00 PM)",
+      trainingLocation: "Branch Office – Nasarawa State",
+      trainingMode: "Physical Training (On-Site)",
+      declarationAccepted: true,
+      studentIdNumber: "JYC-2026-7901",
+      registrationDate: "2026-12-14",
+    },
+  });
+  const mock = createMockExpressRes();
+  await handler(req, mock.res);
+  const out = await mock.done;
+  assert.equal(out.statusCode, 201);
+
+  const saved = await store.getUserProfile("cf_stu_ext");
+  assert.equal(saved.trainingLocation, "Branch Office – Nasarawa State");
+  assert.equal(saved.trainingSessionId, "nasarawa_afternoon");
+  assert.equal(saved.startDate, "2026-12-15");
+  assert.equal(saved.expectedEndDate, "2027-04-15");
+  assert.equal(saved.trainingStatus, "upcoming");
+  assert.equal(saved.highestQualification, "HND / B.Sc.");
+  assert.equal(saved.nextOfKinRelationship, "Parent");
+  assert.equal(saved.declarationAccepted, true);
+  assert.equal(saved.ninVerified, true);
+  assert.equal(saved.ninLast4, "5443");
+  assert.ok(!JSON.stringify(saved).includes(rawNin));
+});
+
+

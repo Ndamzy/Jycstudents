@@ -17,11 +17,11 @@ JY-COMPUTERS uses **Exclusive Owner Phone Authentication (`07031677024` / `+2347
    GOOGLE_CLOUD_PROJECT=gen-lang-client-0200990761 node admin-auth-server/provision-firebase-admin.js --apply --clean-legacy --revoke-others
    ```
 
-2. **Provision Owner Password Hash (`07031677024`) & Session Secret**:
+2. **Provision Owner Password Hash (`07031677024`) & Strong Separate Secrets:**
    ```bash
    GOOGLE_CLOUD_PROJECT=gen-lang-client-0200990761 node admin-auth-server/provision-admin.js --write-firestore
    ```
-   Or configure `ADMIN_PHONE_NUMBER=+2347031677024`, `ADMIN_PASSWORD_HASH`, `ADMIN_RECOVERY_KEY_HASH`, and `ADMIN_SESSION_SECRET` in Cloud Run Secret Manager / environment variables.
+   Configure `ADMIN_PHONE_NUMBER=+2347031677024`, `ADMIN_PASSWORD_HASH`, `ADMIN_RECOVERY_KEY_HASH`, `ADMIN_SESSION_SECRET` (minimum 32 chars; 64 hex chars recommended), and a **separate** `NIN_HMAC_SECRET` (minimum 32 chars; 64 hex chars recommended; must differ from `ADMIN_SESSION_SECRET`) in Cloud Run Secret Manager / `functions/.env`. Never commit real secrets to the repository or APK.
 
 ## Owner Password Recovery
 
@@ -37,6 +37,9 @@ JY-COMPUTERS uses **Exclusive Owner Phone Authentication (`07031677024` / `+2347
 - `POST /admin/recover` — Owner-verified password reset (revokes all sessions).
 - `POST /admin/refresh`, `GET /admin/session`, `GET /admin/audit-logs`, `POST /admin/logout`
 - `POST /payments/verify` — Authenticated Paystack verification reconciled with Firestore `payments`.
+- `POST /students/register-nin` — Atomic new student registration with compulsory unique 11-digit NIN (`ninHmac` lock + `/users/{uid}` + `/directory/{uid}` + `/activity_logs`; rejects pre-existing `/users/{uid}` with `409 USER_ALREADY_REGISTERED` and duplicate NINs with `409 DUPLICATE_NIN`).
+- `POST /students/verify-legacy-nin` — One-time NIN linking for pre-existing student profiles without `ninVerified`, preserving all existing student fields.
+- `POST /admin/students/nin-correction` — Owner-Admin-only atomic NIN correction (requires custom-token `{ jySingleAdmin: true, role: "admin" }`).
 
 ## Firebase Cloud Functions Deployment (`functions/`)
 
@@ -45,7 +48,7 @@ This service is also packaged as a self-contained Firebase Cloud Function (`admi
 ```bash
 cd functions && npm install && cd ..
 cp functions/.env.example functions/.env
-# Set a strong random ADMIN_SESSION_SECRET inside functions/.env
+# Generate two separate 64-hex-char secrets for ADMIN_SESSION_SECRET and NIN_HMAC_SECRET inside functions/.env
 firebase deploy --only functions,firestore:rules --project gen-lang-client-0200990761
 ```
 

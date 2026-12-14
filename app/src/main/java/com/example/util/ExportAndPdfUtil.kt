@@ -1,6 +1,8 @@
 package com.example.util
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -9,6 +11,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import androidx.core.content.FileProvider
 import com.example.R
 import com.example.data.model.Certificate
@@ -18,6 +28,7 @@ import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.Payment
 import com.example.data.model.UserProfile
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -30,6 +41,13 @@ object ExportAndPdfUtil {
     if (!dir.exists()) dir.mkdirs()
     return dir
   }
+
+  private tailrec fun findActivity(context: Context): Activity? =
+    when (context) {
+      is Activity -> context
+      is ContextWrapper -> findActivity(context.baseContext)
+      else -> null
+    }
 
   fun shareFile(context: Context, file: File, mimeType: String, chooserTitle: String) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -46,6 +64,63 @@ object ExportAndPdfUtil {
     context.startActivity(chooser)
   }
 
+  fun printPdfFile(context: Context, file: File, jobName: String) {
+    val activity = findActivity(context)
+    val printManager = activity?.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+    if (printManager == null || !file.exists()) {
+      shareFile(context, file, "application/pdf", jobName)
+      return
+    }
+    val adapter =
+      object : PrintDocumentAdapter() {
+        override fun onLayout(
+          oldAttributes: PrintAttributes?,
+          newAttributes: PrintAttributes?,
+          cancellationSignal: CancellationSignal?,
+          callback: LayoutResultCallback,
+          extras: Bundle?,
+        ) {
+          if (cancellationSignal?.isCanceled == true) {
+            callback.onLayoutCancelled()
+            return
+          }
+          val info =
+            PrintDocumentInfo.Builder(file.name)
+              .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+              .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+              .build()
+          callback.onLayoutFinished(info, true)
+        }
+
+        override fun onWrite(
+          pages: Array<out PageRange>?,
+          destination: ParcelFileDescriptor,
+          cancellationSignal: CancellationSignal?,
+          callback: WriteResultCallback,
+        ) {
+          try {
+            FileInputStream(file).use { input ->
+              FileOutputStream(destination.fileDescriptor).use { output ->
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                while (input.read(buffer).also { bytesRead = it } >= 0) {
+                  if (cancellationSignal?.isCanceled == true) {
+                    callback.onWriteCancelled()
+                    return
+                  }
+                  output.write(buffer, 0, bytesRead)
+                }
+              }
+            }
+            callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+          } catch (e: Exception) {
+            callback.onWriteFailed(e.localizedMessage ?: "Failed to spool PDF for printing.")
+          }
+        }
+      }
+    printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+  }
+
   fun generateStudentProfilePdf(
     context: Context,
     student: UserProfile,
@@ -59,14 +134,14 @@ object ExportAndPdfUtil {
 
     canvas.drawColor(Color.WHITE)
     val bannerPaint = Paint().apply { color = Color.parseColor("#0D47A1") }
-    canvas.drawRect(0f, 0f, 595f, 118f, bannerPaint)
+    canvas.drawRect(0f, 0f, 595f, 114f, bannerPaint)
 
     try {
       val logoBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.img_institution_logo)
       if (logoBitmap != null) {
         val whiteCard = Paint().apply { color = Color.WHITE }
-        canvas.drawRoundRect(RectF(24f, 20f, 102f, 98f), 12f, 12f, whiteCard)
-        canvas.drawBitmap(logoBitmap, null, RectF(28f, 24f, 98f, 94f), null)
+        canvas.drawRoundRect(RectF(24f, 18f, 100f, 94f), 12f, 12f, whiteCard)
+        canvas.drawBitmap(logoBitmap, null, RectF(28f, 22f, 96f, 90f), null)
       }
     } catch (_: Exception) {
       // Optional logo
@@ -75,14 +150,14 @@ object ExportAndPdfUtil {
     val titlePaint =
       Paint().apply {
         color = Color.WHITE
-        textSize = 20f
+        textSize = 19.5f
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         isAntiAlias = true
       }
     val subPaint =
       Paint().apply {
         color = Color.parseColor("#DBEAFE")
-        textSize = 11.5f
+        textSize = 10.8f
         isAntiAlias = true
       }
     val officialPrimary = settings.contactPhone.ifBlank { JyCatalogDefaults.OFFICIAL_PRIMARY_PHONE }
@@ -99,10 +174,10 @@ object ExportAndPdfUtil {
     val officialBranchOffice =
       settings.branchOfficeAddress.ifBlank { JyCatalogDefaults.OFFICIAL_BRANCH_OFFICE_ADDRESS }
 
-    canvas.drawText(settings.institutionName, 118f, 44f, titlePaint)
-    canvas.drawText("OFFICIAL STUDENT REGISTRATION INFORMATION SHEET", 118f, 66f, subPaint)
-    canvas.drawText("$officialSlogan • Tel: $officialPrimary / $officialAlt", 118f, 84f, subPaint)
-    canvas.drawText("Head Office (Abuja) & Branch Office (Nasarawa State)", 118f, 100f, subPaint)
+    canvas.drawText(settings.institutionName, 114f, 40f, titlePaint)
+    canvas.drawText("OFFICIAL STUDENT REGISTRATION CONFIRMATION SHEET", 114f, 60f, subPaint)
+    canvas.drawText("$officialSlogan • Tel: $officialPrimary / $officialAlt", 114f, 78f, subPaint)
+    canvas.drawText("Abuja Head Office & Nasarawa State Branch • ${settings.activeSession}", 114f, 96f, subPaint)
 
     // Student passport photo on top-right of body
     val passportBitmap = ImageCompressionUtil.decodeBase64ToBitmap(student.passportPhotoBase64)
@@ -113,7 +188,7 @@ object ExportAndPdfUtil {
           style = Paint.Style.STROKE
           strokeWidth = 2f
         }
-      val photoRect = RectF(445f, 140f, 555f, 250f)
+      val photoRect = RectF(452f, 128f, 558f, 234f)
       canvas.drawBitmap(passportBitmap, null, photoRect, null)
       canvas.drawRect(photoRect, framePaint)
     }
@@ -121,81 +196,139 @@ object ExportAndPdfUtil {
     val labelPaint =
       Paint().apply {
         color = Color.parseColor("#64748B")
-        textSize = 11.5f
+        textSize = 10.2f
         isAntiAlias = true
       }
     val valuePaint =
       Paint().apply {
         color = Color.parseColor("#0F172A")
-        textSize = 13f
+        textSize = 11.2f
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         isAntiAlias = true
       }
     val dividerPaint =
       Paint().apply {
         color = Color.parseColor("#E2E8F0")
-        strokeWidth = 1f
+        strokeWidth = 0.8f
       }
 
+    val activeEnr =
+      enrollments.firstOrNull { it.programmeId == student.selectedProgrammeId }
+        ?: enrollments.firstOrNull()
     val totalFees = enrollments.sumOf { it.totalFeeNaira }
     val totalPaid = enrollments.sumOf { it.amountPaidNaira }
     val balance = (totalFees - totalPaid).coerceAtLeast(0L)
+    val fullUpfrontRequired =
+      JyCatalogDefaults.isComputerBasicsProgramme(
+        programmeId = student.selectedProgrammeId,
+        programmeTitle = student.selectedProgrammeTitle,
+        requiresFullUpfrontFlag = activeEnr?.requiresFullUpfront == true,
+      )
+    val policyText =
+      if (fullUpfrontRequired) "100% Full Upfront Tuition Required"
+      else {
+        val due =
+          activeEnr?.balanceDueDate?.takeIf { it.isNotBlank() }
+            ?: JyCatalogDefaults.computeBalanceDueDate(student.startDate)
+        "70% Minimum Deposit • Balance Due: $due"
+      }
+    val effectiveStart =
+      student.startDate.ifBlank { activeEnr?.startDate.orEmpty() }.ifBlank { student.registrationDate }
+    val effectiveEnd =
+      student.expectedEndDate.ifBlank { activeEnr?.expectedEndDate.orEmpty() }.ifBlank { "-" }
+    val effectiveSession =
+      student.trainingSessionLabel.ifBlank { activeEnr?.trainingSessionLabel.orEmpty() }.ifBlank { "Scheduled at Campus" }
+    val effectiveLocation =
+      student.trainingLocation.ifBlank { activeEnr?.trainingLocation.orEmpty() }.ifBlank { JyCatalogDefaults.LOCATION_ABUJA }
+    val effectiveMode =
+      student.trainingMode.ifBlank { activeEnr?.trainingMode.orEmpty() }.ifBlank { JyCatalogDefaults.MODE_PHYSICAL }
+    val trainingStatusLabel =
+      JyCatalogDefaults.formatTrainingStatusLabel(
+        student.trainingStatus.ifBlank { activeEnr?.trainingStatus }
+      ).uppercase(Locale.getDefault())
+    val practicalsTotal = activeEnr?.practicalAssignmentsTotal ?: 0
+    val practicalsDone = maxOf(student.practicalAssignmentsCompleted, activeEnr?.practicalAssignmentsCompleted ?: 0)
+    val practicalsText =
+      if (practicalsTotal > 0) "$practicalsDone / $practicalsTotal Practicals • Progress ${student.courseProgressPercent}%"
+      else "${student.courseProgressPercent}%"
+
+    val nokRelation =
+      if (student.nextOfKinRelationship.isNotBlank()) " [${student.nextOfKinRelationship}]" else ""
+    val academicSummary =
+      listOf(student.highestQualification, student.academicStatus, student.institutionName)
+        .filter { it.isNotBlank() }
+        .joinToString(" • ")
+        .ifBlank { student.computerKnowledgeLevel }
 
     val rows =
       listOf(
         "Registration Number" to student.studentIdNumber,
-        "Full Name" to student.fullName,
-        "Gender / Date of Birth" to "${student.gender} • ${student.dateOfBirth}",
-        "Phone Number" to student.phoneNumber,
-        "Email Address" to student.email,
-        "Residential Address" to student.residentialAddress.take(48),
+        "Full Name & Gender" to "${student.fullName} (${student.gender} • DOB: ${student.dateOfBirth})",
+        "Phone / WhatsApp" to
+          "${student.phoneNumber}${if (student.whatsappNumber.isNotBlank()) " / WA: ${student.whatsappNumber}" else ""}",
+        "Email & Nationality" to "${student.email} (${student.nationality.ifBlank { "Nigerian" }})",
+        "NIN Verification" to
+          if (student.ninVerified) "Verified (${JyCatalogDefaults.maskNinLast4(student.ninLast4)})"
+          else "Pending Legacy Verification",
+        "Address" to student.residentialAddress.take(54),
         "State / LGA" to "${student.stateOfOrigin}${if (student.localGovernmentArea.isNotBlank()) " / ${student.localGovernmentArea}" else ""}",
-        "Next of Kin" to "${student.nextOfKin} (${student.nextOfKinPhone})",
-        "Selected Course" to "${student.selectedProgrammeTitle} (${student.trainingLevel})",
-        "Registration Date" to student.registrationDate,
-        "Approval / Account Status" to "${student.approvalStatus.uppercase()} / ${student.status.uppercase()}",
-        "Course Progress" to "${student.courseProgressPercent}%",
-        "Tuition Summary" to "Paid ${JyCatalogDefaults.formatNaira(totalPaid)} • Balance ${JyCatalogDefaults.formatNaira(balance)}",
+        "Academic Background" to academicSummary.take(54),
+        "Next of Kin" to "${student.nextOfKin}$nokRelation • ${student.nextOfKinPhone}",
+        "Guardian (If Minor)" to
+          if (student.guardianName.isNotBlank()) "${student.guardianName} (${student.guardianPhone})" else "-",
+        "Selected Course" to
+          "${student.selectedProgrammeTitle} (${student.trainingLevel}${if (student.trainingDuration.isNotBlank()) " • ${student.trainingDuration}" else ""})",
+        "Campus & Mode" to "$effectiveLocation • $effectiveMode",
+        "Training Session" to effectiveSession.take(54),
+        "Training Dates" to "Start: $effectiveStart  ->  Expected End: $effectiveEnd",
+        "Training Status" to "$trainingStatusLabel • Approval: ${student.approvalStatus.uppercase()} / Account: ${student.status.uppercase()}",
+        "Practicals & Progress" to practicalsText,
+        "Tuition Policy" to policyText,
+        "Tuition Balance" to "Fee: ${JyCatalogDefaults.formatNaira(totalFees)} • Paid: ${JyCatalogDefaults.formatNaira(totalPaid)} • Bal: ${JyCatalogDefaults.formatNaira(balance)}",
         "Official OPay Account" to "$opayName • $opayNum ($opayBank)",
+        "Declaration Accepted" to
+          if (student.declarationAccepted) "Accepted & Confirmed on ${student.registrationDate}"
+          else "Registered on ${student.registrationDate}",
       )
 
-    var y = 158f
+    var y = 142f
     rows.forEachIndexed { idx, (label, value) ->
-      val maxWidthX = if (idx < 3 && passportBitmap != null) 425f else 559f
-      canvas.drawText(label, 32f, y, labelPaint)
-      canvas.drawText(value.ifBlank { "-" }, 205f, y, valuePaint)
-      canvas.drawLine(32f, y + 11f, maxWidthX, y + 11f, dividerPaint)
-      y += 38f
+      val maxWidthX = if (idx < 4 && passportBitmap != null) 438f else 562f
+      val maxChars = if (idx < 4 && passportBitmap != null) 34 else 54
+      canvas.drawText(label, 28f, y, labelPaint)
+      canvas.drawText(value.ifBlank { "-" }.take(maxChars), 182f, y, valuePaint)
+      canvas.drawLine(28f, y + 7.5f, maxWidthX, y + 7.5f, dividerPaint)
+      y += 29.5f
     }
 
     val footerPaint =
       Paint().apply {
         color = Color.parseColor("#475569")
-        textSize = 10f
+        textSize = 9.6f
         isAntiAlias = true
       }
     canvas.drawText(
       "Head Office (FCT Abuja): ${officialHeadOffice.take(78)}",
-      32f,
-      750f,
+      28f,
+      752f,
       footerPaint,
     )
     canvas.drawText(
       "Branch Office (Nasarawa): ${officialBranchOffice.take(78)}",
-      32f,
-      766f,
+      28f,
+      768f,
       footerPaint,
     )
     canvas.drawText(
       "Call/WhatsApp: $officialPrimary • Alt: $officialAlt • $officialEmail • $officialWebsite",
-      32f,
+      28f,
       784f,
       footerPaint,
     )
     canvas.drawText(
       "Generated on ${SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())} • $officialSlogan",
-      32f,
-      802f,
+      28f,
+      800f,
       footerPaint,
     )
 
@@ -497,8 +630,18 @@ object ExportAndPdfUtil {
         textAlign = Paint.Align.CENTER
         isAntiAlias = true
       }
-    canvas.drawText(certificate.programmeTitle, 421f, 358f, progPaint)
-    canvas.drawText("Awarded on ${certificate.graduationDate}", 421f, 392f, bodyPaint)
+    canvas.drawText(certificate.programmeTitle, 421f, 356f, progPaint)
+    val durationLocLine =
+      listOfNotNull(
+        certificate.courseDuration.takeIf { it.isNotBlank() }?.let { "Duration: $it" },
+        certificate.trainingLocation.takeIf { it.isNotBlank() },
+      ).joinToString(" • ")
+    if (durationLocLine.isNotBlank()) {
+      canvas.drawText(durationLocLine, 421f, 382f, idPaint)
+      canvas.drawText("Awarded on ${certificate.graduationDate}", 421f, 408f, bodyPaint)
+    } else {
+      canvas.drawText("Awarded on ${certificate.graduationDate}", 421f, 392f, bodyPaint)
+    }
 
     val linePaint =
       Paint().apply {

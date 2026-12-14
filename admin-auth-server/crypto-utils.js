@@ -196,6 +196,80 @@ function createEmulatorCustomToken(uid, claims = {}) {
   return `${header}.${payload}.`;
 }
 
+/**
+ * Normalizes and validates an 11-digit Nigerian National Identification Number (NIN).
+ * Strips surrounding whitespace and rejects non-digit characters or lengths != 11.
+ */
+function normalizeAndValidateNin(rawNin) {
+  if (typeof rawNin !== "string") return null;
+  const trimmed = rawNin.trim();
+  if (!/^[0-9]{11}$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+const MIN_ADMIN_SESSION_SECRET_LENGTH = 32;
+const MIN_NIN_HMAC_SECRET_LENGTH = 32;
+const PLACEHOLDER_SECRET_PATTERN = /^(?:replace_with|my_|your_|changeme|example|placeholder)/i;
+
+function isPlaceholderSecret(secret) {
+  if (typeof secret !== "string") return true;
+  const trimmed = secret.trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_SECRET_PATTERN.test(trimmed);
+}
+
+function validateAdminSessionSecret(secret) {
+  if (typeof secret !== "string") {
+    return `Administrator backend session secret (ADMIN_SESSION_SECRET) must be at least ${MIN_ADMIN_SESSION_SECRET_LENGTH} characters (64 hex chars recommended).`;
+  }
+  const trimmed = secret.trim();
+  if (trimmed.length < MIN_ADMIN_SESSION_SECRET_LENGTH || isPlaceholderSecret(trimmed)) {
+    return `Administrator backend session secret (ADMIN_SESSION_SECRET) is missing, a placeholder, or weaker than ${MIN_ADMIN_SESSION_SECRET_LENGTH} characters (64 hex chars recommended).`;
+  }
+  return null;
+}
+
+function validateNinHmacSecret(ninSecret, sessionSecret = "") {
+  if (typeof ninSecret !== "string") {
+    return `Student NIN verification backend (NIN_HMAC_SECRET) must be configured with at least ${MIN_NIN_HMAC_SECRET_LENGTH} characters (64 hex chars recommended).`;
+  }
+  const trimmedNin = ninSecret.trim();
+  if (trimmedNin.length < MIN_NIN_HMAC_SECRET_LENGTH || isPlaceholderSecret(trimmedNin)) {
+    return `Student NIN verification backend (NIN_HMAC_SECRET) is missing, a placeholder, or weaker than ${MIN_NIN_HMAC_SECRET_LENGTH} characters (64 hex chars recommended).`;
+  }
+  const trimmedSession = typeof sessionSecret === "string" ? sessionSecret.trim() : "";
+  if (trimmedSession && constantTimeEquals(trimmedNin, trimmedSession)) {
+    return "Student NIN verification backend secret (NIN_HMAC_SECRET) must be distinct from ADMIN_SESSION_SECRET.";
+  }
+  return null;
+}
+
+/**
+ * Computes a server-side keyed HMAC-SHA256 digest and non-identifying last-4 digits
+ * from a validated 11-digit NIN. Never logs or returns the raw 11-digit NIN.
+ */
+function computeNinHmac(nin11, secret) {
+  const normalized = normalizeAndValidateNin(nin11);
+  if (!normalized) {
+    throw new Error("Valid 11-digit NIN is required.");
+  }
+  const secretErr = validateNinHmacSecret(secret);
+  if (secretErr) {
+    throw new Error(secretErr);
+  }
+  const cleanSecret = secret.trim();
+  const ninHmac = crypto
+    .createHmac("sha256", cleanSecret)
+    .update(`jy-nin-v1:${normalized}`, "utf8")
+    .digest("hex");
+  return {
+    ninHmac,
+    ninLast4: normalized.slice(-4),
+  };
+}
+
 module.exports = {
   OWNER_ADMIN_UID,
   OWNER_ADMIN_EMAIL,
@@ -205,6 +279,8 @@ module.exports = {
   OWNER_ADMIN_PHONE_LOCAL,
   OWNER_ADMIN_PHONE_E164,
   SINGLE_ADMIN_UID,
+  MIN_ADMIN_SESSION_SECRET_LENGTH,
+  MIN_NIN_HMAC_SECRET_LENGTH,
   DUMMY_KEY,
   hashSecret,
   verifySecret,
@@ -216,4 +292,9 @@ module.exports = {
   verifySessionToken,
   parseCookies,
   createEmulatorCustomToken,
+  normalizeAndValidateNin,
+  isPlaceholderSecret,
+  validateAdminSessionSecret,
+  validateNinHmacSecret,
+  computeNinHmac,
 };

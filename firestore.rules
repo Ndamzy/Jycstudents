@@ -58,6 +58,7 @@ service cloud.firestore {
              (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
              (!('website' in data) || (data.website is string && data.website.size() <= 160)) &&
              (!('physicalAddress' in data) || (data.physicalAddress is string && data.physicalAddress.size() <= 250)) &&
+             (!('branchOfficeAddress' in data) || (data.branchOfficeAddress is string && data.branchOfficeAddress.size() <= 250)) &&
              (!('opayBankName' in data) || (data.opayBankName is string && data.opayBankName.size() <= 60)) &&
              data.opayAccountName is string && data.opayAccountName.size() >= 2 && data.opayAccountName.size() <= 120 &&
              data.opayAccountNumber is string && data.opayAccountNumber.size() >= 6 && data.opayAccountNumber.size() <= 30 &&
@@ -100,7 +101,28 @@ service cloud.firestore {
              (!('instructorUid' in data) || (data.instructorUid is string && data.instructorUid.size() <= 128)) &&
              (!('instructorName' in data) || (data.instructorName is string && data.instructorName.size() <= 120)) &&
              (!('scheduleText' in data) || (data.scheduleText is string && data.scheduleText.size() <= 120)) &&
+             (!('outlineTopics' in data) || (data.outlineTopics is list && data.outlineTopics.size() <= 30 && (data.outlineTopics.size() == 0 || data.outlineTopics[0] is string))) &&
+             (!('practicalAssignmentsCount' in data) || (data.practicalAssignmentsCount is int && data.practicalAssignmentsCount >= 0 && data.practicalAssignmentsCount <= 200)) &&
+             (!('certificateEligible' in data) || data.certificateEligible is bool) &&
+             (!('registrationFeeNaira' in data) || (data.registrationFeeNaira is int && data.registrationFeeNaira >= 0 && data.registrationFeeNaira <= 5000000)) &&
+             (!('requiresFullUpfront' in data) || data.requiresFullUpfront is bool) &&
+             (!('availableLocations' in data) || (data.availableLocations is list && data.availableLocations.size() <= 10 && (data.availableLocations.size() == 0 || data.availableLocations[0] is string))) &&
+             (!('availableModes' in data) || (data.availableModes is list && data.availableModes.size() <= 10 && (data.availableModes.size() == 0 || data.availableModes[0] is string))) &&
              data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTrainingSession(data) {
+      return data.label is string && data.label.size() >= 2 && data.label.size() <= 120 &&
+             data.startTime is string && data.startTime.size() >= 2 && data.startTime.size() <= 40 &&
+             data.endTime is string && data.endTime.size() >= 2 && data.endTime.size() <= 40 &&
+             data.location is string && data.location.size() >= 2 && data.location.size() <= 120 &&
+             data.maxCapacity is int && data.maxCapacity >= 1 && data.maxCapacity <= 500 &&
+             (!('daysOfWeek' in data) || (data.daysOfWeek is list && data.daysOfWeek.size() <= 10 && (data.daysOfWeek.size() == 0 || data.daysOfWeek[0] is string))) &&
+             (!('scheduleSummary' in data) || (data.scheduleSummary is string && data.scheduleSummary.size() <= 160)) &&
+             data.active is bool &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -113,23 +135,129 @@ service cloud.firestore {
              data.gender is string && data.gender.size() >= 1 && data.gender.size() <= 30 &&
              data.dateOfBirth is string && data.dateOfBirth.size() >= 1 && data.dateOfBirth.size() <= 30 &&
              data.phoneNumber is string && data.phoneNumber.size() >= 4 && data.phoneNumber.size() <= 30 &&
+             (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 30)) &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 60)) &&
              data.residentialAddress is string && data.residentialAddress.size() >= 2 && data.residentialAddress.size() <= 250 &&
              data.stateOfOrigin is string && data.stateOfOrigin.size() >= 2 && data.stateOfOrigin.size() <= 60 &&
              (!('localGovernmentArea' in data) || (data.localGovernmentArea is string && data.localGovernmentArea.size() <= 80)) &&
+             (!('highestQualification' in data) || (data.highestQualification is string && data.highestQualification.size() <= 80)) &&
+             (!('institutionName' in data) || (data.institutionName is string && data.institutionName.size() <= 150)) &&
+             (!('academicStatus' in data) || (data.academicStatus is string && data.academicStatus.size() <= 80)) &&
+             (!('areaOfSpecialization' in data) || (data.areaOfSpecialization is string && data.areaOfSpecialization.size() <= 120)) &&
+             (!('computerKnowledgeLevel' in data) || (data.computerKnowledgeLevel is string && data.computerKnowledgeLevel.size() <= 40)) &&
+             (!('previousTraining' in data) || (data.previousTraining is string && data.previousTraining.size() <= 200)) &&
+             (!('existingSkills' in data) || (data.existingSkills is string && data.existingSkills.size() <= 200)) &&
              data.nextOfKin is string && data.nextOfKin.size() >= 2 && data.nextOfKin.size() <= 120 &&
+             (!('nextOfKinRelationship' in data) || (data.nextOfKinRelationship is string && data.nextOfKinRelationship.size() <= 60)) &&
              data.nextOfKinPhone is string && data.nextOfKinPhone.size() >= 4 && data.nextOfKinPhone.size() <= 30 &&
+             (!('nextOfKinAltPhone' in data) || (data.nextOfKinAltPhone is string && data.nextOfKinAltPhone.size() <= 30)) &&
+             (!('guardianName' in data) || (data.guardianName is string && data.guardianName.size() <= 120)) &&
+             (!('guardianPhone' in data) || (data.guardianPhone is string && data.guardianPhone.size() <= 30)) &&
              (!('passportPhotoBase64' in data) || (data.passportPhotoBase64 is string && data.passportPhotoBase64.size() <= 350000)) &&
              data.selectedProgrammeId is string && data.selectedProgrammeId.size() >= 1 && data.selectedProgrammeId.size() <= 128 &&
              data.selectedProgrammeTitle is string && data.selectedProgrammeTitle.size() >= 2 && data.selectedProgrammeTitle.size() <= 120 &&
+             (!('courseCategory' in data) || (data.courseCategory is string && data.courseCategory.size() <= 80)) &&
              (!('trainingLevel' in data) || data.trainingLevel in ['Beginner', 'Intermediate', 'Advanced']) &&
+             (!('trainingDuration' in data) || (data.trainingDuration is string && data.trainingDuration.size() <= 40)) &&
+             (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 40)) &&
+             (!('expectedEndDate' in data) || (data.expectedEndDate is string && data.expectedEndDate.size() <= 40)) &&
+             (!('trainingSessionId' in data) || (data.trainingSessionId is string && data.trainingSessionId.size() <= 128)) &&
+             (!('trainingSessionLabel' in data) || (data.trainingSessionLabel is string && data.trainingSessionLabel.size() <= 120)) &&
+             (!('trainingLocation' in data) || (data.trainingLocation is string && data.trainingLocation.size() <= 120)) &&
+             (!('trainingMode' in data) || (data.trainingMode is string && data.trainingMode.size() <= 80)) &&
+             (!('trainingStatus' in data) || data.trainingStatus in ['upcoming', 'ongoing', 'completed', 'suspended', 'withdrawn']) &&
+             (!('scheduleHistory' in data) || (data.scheduleHistory is list && data.scheduleHistory.size() <= 50 && (data.scheduleHistory.size() == 0 || data.scheduleHistory[0] is string))) &&
+             (!('declarationAccepted' in data) || data.declarationAccepted is bool) &&
+             (!('practicalAssignmentsCompleted' in data) || (data.practicalAssignmentsCompleted is int && data.practicalAssignmentsCompleted >= 0 && data.practicalAssignmentsCompleted <= 200)) &&
              data.registrationDate is string && data.registrationDate.size() >= 2 && data.registrationDate.size() <= 40 &&
              (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected']) &&
              (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'pending', 'paid']) &&
              (!('courseProgressPercent' in data) || (data.courseProgressPercent is int && data.courseProgressPercent >= 0 && data.courseProgressPercent <= 100)) &&
+             (!('ninHmac' in data) || (data.ninHmac is string && data.ninHmac.matches('^[a-f0-9]{64}$'))) &&
+             (!('ninLast4' in data) || (data.ninLast4 is string && data.ninLast4.matches('^[0-9]{4}$'))) &&
+             (!('ninVerified' in data) || data.ninVerified is bool) &&
              data.status in ['active', 'suspended', 'graduated'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfileUpdate(data, changed) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.role in ['student', 'instructor', 'admin'] &&
+             data.status in ['active', 'suspended', 'graduated'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('studentIdNumber' in changed) || (data.studentIdNumber is string && data.studentIdNumber.size() >= 3 && data.studentIdNumber.size() <= 40)) &&
+             (!('fullName' in changed) || (data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120)) &&
+             (!('gender' in changed) || (data.gender is string && data.gender.size() >= 1 && data.gender.size() <= 30)) &&
+             (!('dateOfBirth' in changed) || (data.dateOfBirth is string && data.dateOfBirth.size() >= 1 && data.dateOfBirth.size() <= 30)) &&
+             (!('phoneNumber' in changed) || (data.phoneNumber is string && data.phoneNumber.size() >= 4 && data.phoneNumber.size() <= 30)) &&
+             (!('whatsappNumber' in changed) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 30)) &&
+             (!('email' in changed) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 120)) &&
+             (!('nationality' in changed) || (data.nationality is string && data.nationality.size() <= 60)) &&
+             (!('residentialAddress' in changed) || (data.residentialAddress is string && data.residentialAddress.size() >= 2 && data.residentialAddress.size() <= 250)) &&
+             (!('stateOfOrigin' in changed) || (data.stateOfOrigin is string && data.stateOfOrigin.size() >= 2 && data.stateOfOrigin.size() <= 60)) &&
+             (!('localGovernmentArea' in changed) || (data.localGovernmentArea is string && data.localGovernmentArea.size() <= 80)) &&
+             (!('highestQualification' in changed) || (data.highestQualification is string && data.highestQualification.size() <= 80)) &&
+             (!('institutionName' in changed) || (data.institutionName is string && data.institutionName.size() <= 150)) &&
+             (!('academicStatus' in changed) || (data.academicStatus is string && data.academicStatus.size() <= 80)) &&
+             (!('areaOfSpecialization' in changed) || (data.areaOfSpecialization is string && data.areaOfSpecialization.size() <= 120)) &&
+             (!('computerKnowledgeLevel' in changed) || (data.computerKnowledgeLevel is string && data.computerKnowledgeLevel.size() <= 40)) &&
+             (!('previousTraining' in changed) || (data.previousTraining is string && data.previousTraining.size() <= 200)) &&
+             (!('existingSkills' in changed) || (data.existingSkills is string && data.existingSkills.size() <= 200)) &&
+             (!('nextOfKin' in changed) || (data.nextOfKin is string && data.nextOfKin.size() >= 2 && data.nextOfKin.size() <= 120)) &&
+             (!('nextOfKinRelationship' in changed) || (data.nextOfKinRelationship is string && data.nextOfKinRelationship.size() <= 60)) &&
+             (!('nextOfKinPhone' in changed) || (data.nextOfKinPhone is string && data.nextOfKinPhone.size() >= 4 && data.nextOfKinPhone.size() <= 30)) &&
+             (!('nextOfKinAltPhone' in changed) || (data.nextOfKinAltPhone is string && data.nextOfKinAltPhone.size() <= 30)) &&
+             (!('guardianName' in changed) || (data.guardianName is string && data.guardianName.size() <= 120)) &&
+             (!('guardianPhone' in changed) || (data.guardianPhone is string && data.guardianPhone.size() <= 30)) &&
+             (!('passportPhotoBase64' in changed) || (data.passportPhotoBase64 is string && data.passportPhotoBase64.size() <= 350000)) &&
+             (!('selectedProgrammeId' in changed) || (data.selectedProgrammeId is string && data.selectedProgrammeId.size() >= 1 && data.selectedProgrammeId.size() <= 128)) &&
+             (!('selectedProgrammeTitle' in changed) || (data.selectedProgrammeTitle is string && data.selectedProgrammeTitle.size() >= 2 && data.selectedProgrammeTitle.size() <= 120)) &&
+             (!('courseCategory' in changed) || (data.courseCategory is string && data.courseCategory.size() <= 80)) &&
+             (!('trainingLevel' in changed) || data.trainingLevel in ['Beginner', 'Intermediate', 'Advanced']) &&
+             (!('trainingDuration' in changed) || (data.trainingDuration is string && data.trainingDuration.size() <= 40)) &&
+             (!('startDate' in changed) || (data.startDate is string && data.startDate.size() <= 40)) &&
+             (!('expectedEndDate' in changed) || (data.expectedEndDate is string && data.expectedEndDate.size() <= 40)) &&
+             (!('trainingSessionId' in changed) || (data.trainingSessionId is string && data.trainingSessionId.size() <= 128)) &&
+             (!('trainingSessionLabel' in changed) || (data.trainingSessionLabel is string && data.trainingSessionLabel.size() <= 120)) &&
+             (!('trainingLocation' in changed) || (data.trainingLocation is string && data.trainingLocation.size() <= 120)) &&
+             (!('trainingMode' in changed) || (data.trainingMode is string && data.trainingMode.size() <= 80)) &&
+             (!('trainingStatus' in changed) || data.trainingStatus in ['upcoming', 'ongoing', 'completed', 'suspended', 'withdrawn']) &&
+             (!('scheduleHistory' in changed) || (data.scheduleHistory is list && data.scheduleHistory.size() <= 50 && (data.scheduleHistory.size() == 0 || data.scheduleHistory[0] is string))) &&
+             (!('declarationAccepted' in changed) || data.declarationAccepted is bool) &&
+             (!('practicalAssignmentsCompleted' in changed) || (data.practicalAssignmentsCompleted is int && data.practicalAssignmentsCompleted >= 0 && data.practicalAssignmentsCompleted <= 200)) &&
+             (!('registrationDate' in changed) || (data.registrationDate is string && data.registrationDate.size() >= 2 && data.registrationDate.size() <= 40)) &&
+             (!('approvalStatus' in changed) || data.approvalStatus in ['pending', 'approved', 'rejected']) &&
+             (!('paymentStatus' in changed) || data.paymentStatus in ['unpaid', 'pending', 'paid']) &&
+             (!('courseProgressPercent' in changed) || (data.courseProgressPercent is int && data.courseProgressPercent >= 0 && data.courseProgressPercent <= 100));
+    }
+
+    function canUpdateUser(uid, data, prev, changed) {
+      return data.userId == prev.userId &&
+             data.createdAt == prev.createdAt &&
+             !changed.hasAny(['ninHmac', 'ninLast4', 'ninVerified']) &&
+             (
+               (isAdmin() && (uid == 'msUb7EcbUye0HyBqCNMe7FCIKvA3' || data.role in ['student', 'instructor'])) ||
+               (request.auth.uid == uid &&
+                data.role == prev.role &&
+                data.status == prev.status &&
+                data.studentIdNumber == prev.studentIdNumber &&
+                (!('approvalStatus' in prev) || data.approvalStatus == prev.approvalStatus) &&
+                (!('courseProgressPercent' in prev) || data.courseProgressPercent == prev.courseProgressPercent) &&
+                (!('trainingStatus' in prev) || data.trainingStatus == prev.trainingStatus) &&
+                changed.hasOnly([
+                  'fullName', 'gender', 'dateOfBirth', 'phoneNumber', 'whatsappNumber', 'email', 'nationality',
+                  'residentialAddress', 'stateOfOrigin', 'localGovernmentArea',
+                  'highestQualification', 'institutionName', 'academicStatus',
+                  'areaOfSpecialization', 'computerKnowledgeLevel', 'previousTraining', 'existingSkills',
+                  'nextOfKin', 'nextOfKinRelationship', 'nextOfKinPhone', 'nextOfKinAltPhone',
+                  'guardianName', 'guardianPhone', 'passportPhotoBase64',
+                  'selectedProgrammeId', 'selectedProgrammeTitle', 'trainingLevel', 'updatedAt'
+                ]))
+             ) &&
+             isValidUserProfileUpdate(data, changed);
     }
 
     function isValidDirectoryEntry(data) {
@@ -151,6 +279,22 @@ service cloud.firestore {
              data.programmeTitle is string && data.programmeTitle.size() >= 2 && data.programmeTitle.size() <= 120 &&
              (!('instructorUid' in data) || (data.instructorUid is string && data.instructorUid.size() <= 128)) &&
              data.session is string && data.session.size() >= 2 && data.session.size() <= 40 &&
+             (!('trainingLocation' in data) || (data.trainingLocation is string && data.trainingLocation.size() <= 120)) &&
+             (!('trainingMode' in data) || (data.trainingMode is string && data.trainingMode.size() <= 80)) &&
+             (!('trainingSessionId' in data) || (data.trainingSessionId is string && data.trainingSessionId.size() <= 128)) &&
+             (!('trainingSessionLabel' in data) || (data.trainingSessionLabel is string && data.trainingSessionLabel.size() <= 120)) &&
+             (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 40)) &&
+             (!('expectedEndDate' in data) || (data.expectedEndDate is string && data.expectedEndDate.size() <= 40)) &&
+             (!('trainingStatus' in data) || data.trainingStatus in ['upcoming', 'ongoing', 'completed', 'suspended', 'withdrawn']) &&
+             (!('registrationFeeNaira' in data) || (data.registrationFeeNaira is int && data.registrationFeeNaira >= 0 && data.registrationFeeNaira <= 5000000)) &&
+             (!('requiresFullUpfront' in data) || data.requiresFullUpfront is bool) &&
+             (!('minimumInitialPaymentNaira' in data) || (data.minimumInitialPaymentNaira is int && data.minimumInitialPaymentNaira >= 0 && data.minimumInitialPaymentNaira <= 50000000)) &&
+             (!('balanceDueDate' in data) || (data.balanceDueDate is string && data.balanceDueDate.size() <= 40)) &&
+             (!('practicalAssignmentsCompleted' in data) || (data.practicalAssignmentsCompleted is int && data.practicalAssignmentsCompleted >= 0 && data.practicalAssignmentsCompleted <= 200)) &&
+             (!('practicalAssignmentsTotal' in data) || (data.practicalAssignmentsTotal is int && data.practicalAssignmentsTotal >= 0 && data.practicalAssignmentsTotal <= 200)) &&
+             (!('scheduleHistory' in data) || (data.scheduleHistory is list && data.scheduleHistory.size() <= 50 && (data.scheduleHistory.size() == 0 || data.scheduleHistory[0] is string))) &&
+             (!('completionConfirmedAt' in data) || (data.completionConfirmedAt is string && data.completionConfirmedAt.size() <= 40)) &&
+             (!('completionConfirmedByUid' in data) || (data.completionConfirmedByUid is string && data.completionConfirmedByUid.size() <= 128)) &&
              data.totalFeeNaira is int && data.totalFeeNaira >= 0 && data.totalFeeNaira <= 50000000 &&
              data.amountPaidNaira is int && data.amountPaidNaira >= 0 && data.amountPaidNaira <= 50000000 &&
              data.status in ['active', 'completed', 'graduated', 'dropped'] &&
@@ -239,7 +383,7 @@ service cloud.firestore {
              data.programmeTitle is string && data.programmeTitle.size() >= 2 && data.programmeTitle.size() <= 120 &&
              (!('instructorUid' in data) || (data.instructorUid is string && data.instructorUid.size() <= 128)) &&
              data.dateKey is string && data.dateKey.size() >= 4 && data.dateKey.size() <= 20 &&
-             data.status in ['present', 'absent', 'late'] &&
+             data.status in ['present', 'absent', 'excused', 'late'] &&
              data.markedByUid is string && data.markedByUid.size() >= 1 && data.markedByUid.size() <= 128 &&
              (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 250)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -270,6 +414,8 @@ service cloud.firestore {
              data.studentIdNumber is string && data.studentIdNumber.size() >= 2 && data.studentIdNumber.size() <= 40 &&
              data.programmeId is string && data.programmeId.size() >= 1 && data.programmeId.size() <= 128 &&
              data.programmeTitle is string && data.programmeTitle.size() >= 2 && data.programmeTitle.size() <= 120 &&
+             (!('courseDuration' in data) || (data.courseDuration is string && data.courseDuration.size() <= 40)) &&
+             (!('trainingLocation' in data) || (data.trainingLocation is string && data.trainingLocation.size() <= 120)) &&
              data.graduationDate is string && data.graduationDate.size() >= 2 && data.graduationDate.size() <= 40 &&
              data.verificationCode is string && data.verificationCode.size() >= 4 && data.verificationCode.size() <= 60 &&
              data.signatoryName is string && data.signatoryName.size() >= 2 && data.signatoryName.size() <= 120 &&
@@ -402,6 +548,10 @@ service cloud.firestore {
       allow read: if false;
       allow write: if false;
     }
+    // Server-only keyed-HMAC NIN uniqueness index (zero client read, list, or write access)
+    match /student_nin_index/{ninHmac} {
+      allow read, write: if false;
+    }
 
     match /instructors/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
@@ -419,44 +569,39 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(programmeId);
     }
 
+    match /training_sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(sessionId) && isValidTrainingSession(incoming());
+      allow update: if isAdmin() && isValidId(sessionId) && isValidTrainingSession(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(sessionId);
+    }
+
     match /users/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
-      allow create: if isSignedIn() && isValidId(uid) && isValidUserProfile(incoming()) &&
+      // Student profiles must be registered atomically through the backend `/students/register-nin`
+      // Cloud Function (Admin SDK) to guarantee server-side unique 11-digit NIN enforcement.
+      allow create: if isAdmin() && isValidId(uid) && isValidUserProfile(incoming()) &&
+                       !incoming().keys().hasAny(['ninHmac', 'ninLast4', 'ninVerified']) &&
                        incoming().keys().hasOnly([
                          'userId', 'role', 'studentIdNumber', 'fullName', 'gender', 'dateOfBirth',
-                         'phoneNumber', 'email', 'residentialAddress', 'stateOfOrigin', 'localGovernmentArea',
-                         'nextOfKin', 'nextOfKinPhone', 'passportPhotoBase64',
-                         'selectedProgrammeId', 'selectedProgrammeTitle', 'trainingLevel',
+                         'phoneNumber', 'whatsappNumber', 'email', 'nationality',
+                         'residentialAddress', 'stateOfOrigin', 'localGovernmentArea',
+                         'highestQualification', 'institutionName', 'academicStatus',
+                         'areaOfSpecialization', 'computerKnowledgeLevel', 'previousTraining', 'existingSkills',
+                         'nextOfKin', 'nextOfKinRelationship', 'nextOfKinPhone', 'nextOfKinAltPhone',
+                         'guardianName', 'guardianPhone', 'passportPhotoBase64',
+                         'selectedProgrammeId', 'selectedProgrammeTitle', 'courseCategory', 'trainingLevel',
+                         'trainingDuration', 'startDate', 'expectedEndDate',
+                         'trainingSessionId', 'trainingSessionLabel', 'trainingLocation', 'trainingMode',
+                         'trainingStatus', 'scheduleHistory', 'declarationAccepted', 'practicalAssignmentsCompleted',
                          'registrationDate', 'approvalStatus', 'paymentStatus', 'courseProgressPercent',
                          'status', 'createdAt', 'updatedAt'
-                       ]) && (
-        (isAdmin() && (isOwnerAdminDoc(uid) || incoming().role in ['student', 'instructor'])) ||
-        (request.auth.uid == uid &&
-         incoming().userId == request.auth.uid &&
-         incoming().role == 'student' &&
-         incoming().status == 'active' &&
-         (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending') &&
-         (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['unpaid', 'pending']) &&
-         (!('courseProgressPercent' in incoming()) || incoming().courseProgressPercent == 0))
-      );
-      allow update: if isSignedIn() && isValidId(uid) && isValidUserProfile(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt && (
-        (isAdmin() && (isOwnerAdminDoc(uid) || incoming().role in ['student', 'instructor'])) ||
-        (request.auth.uid == uid &&
-         incoming().role == existing().role &&
-         incoming().status == existing().status &&
-         incoming().studentIdNumber == existing().studentIdNumber &&
-         (!('approvalStatus' in existing()) || incoming().approvalStatus == existing().approvalStatus) &&
-         (!('courseProgressPercent' in existing()) || incoming().courseProgressPercent == existing().courseProgressPercent) &&
-         incoming().diff(existing()).affectedKeys().hasOnly([
-           'fullName', 'gender', 'dateOfBirth', 'phoneNumber', 'email',
-           'residentialAddress', 'stateOfOrigin', 'localGovernmentArea',
-           'nextOfKin', 'nextOfKinPhone', 'passportPhotoBase64',
-           'selectedProgrammeId', 'selectedProgrammeTitle', 'trainingLevel', 'updatedAt'
-         ]))
-      );
+                       ]) &&
+                       (uid == 'msUb7EcbUye0HyBqCNMe7FCIKvA3' || incoming().role == 'instructor');
+      allow update: if isSignedIn() && isValidId(uid) &&
+                       canUpdateUser(uid, incoming(), existing(), incoming().diff(existing()).affectedKeys());
       allow delete: if isAdmin() && isValidId(uid);
 
       match /blocked_users/{blockedUid} {
@@ -692,7 +837,7 @@ service cloud.firestore {
         (incoming().type in ['result', 'attendance'] &&
          ('programmeId' in incoming()) &&
          isAssignedCourseInstructor(incoming().programmeId)) ||
-        (incoming().userId == request.auth.uid && incoming().type in ['general', 'announcement'])
+        (incoming().userId == request.auth.uid && incoming().type in ['general', 'announcement', 'schedule'])
       );
       allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
                        incoming().userId == existing().userId &&

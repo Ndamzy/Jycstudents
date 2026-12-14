@@ -17,14 +17,20 @@ import com.example.data.model.LearningMaterial
 import com.example.data.model.Payment
 import com.example.data.model.Programme
 import com.example.data.model.ServiceRequest
+import com.example.data.model.StudentRegistrationDraft
+import com.example.data.model.StudentRegistrationSubmission
+import com.example.data.model.TrainingSessionConfig
 import com.example.data.model.UserProfile
 import com.example.data.remote.AdminAuthClient
 import com.example.data.remote.GatewayVerificationResult
 import com.example.data.remote.PaymentGatewayClient
+import com.example.data.remote.StudentNinClient
+import com.example.data.remote.StudentNinResult
 import com.example.data.remote.unwrapFirestoreMessage
 import com.example.data.repository.CourseAndAcademicRepository
 import com.example.data.repository.FinanceRepository
 import com.example.data.repository.ProfileAndSettingsRepository
+import com.example.util.PreferencesManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,6 +67,7 @@ class JyMainViewModel(
   val currentUserEmail: String,
   val currentUserDisplayName: String,
   val currentUserEmailVerified: Boolean = true,
+  private val preferencesManager: PreferencesManager? = null,
 ) : ViewModel() {
 
   private val _isAdminVerified = MutableStateFlow(false)
@@ -83,6 +90,9 @@ class JyMainViewModel(
 
   private val _feedbackMessage = MutableStateFlow<String?>(null)
   val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
+
+  private val _registrationError = MutableStateFlow<String?>(null)
+  val registrationError: StateFlow<String?> = _registrationError.asStateFlow()
 
   val institutionSettings: StateFlow<InstitutionSettings> =
     profileRepo
@@ -120,6 +130,17 @@ class JyMainViewModel(
       .observeProgrammes()
       .catch { error -> handleStreamError("programmes", error) }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), emptyList())
+
+  val trainingSessions: StateFlow<List<TrainingSessionConfig>> =
+    academicRepo
+      .observeTrainingSessions()
+      .catch { error -> handleStreamError("training_sessions", error) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), emptyList())
+
+  val registrationDraft: StateFlow<StudentRegistrationDraft?> =
+    (preferencesManager?.registrationDraft ?: flowOf(null))
+      .catch { emit(null) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), null)
 
   val enrollments: StateFlow<List<Enrollment>> =
     activeRole
@@ -271,6 +292,10 @@ class JyMainViewModel(
     _feedbackMessage.value = null
   }
 
+  fun clearRegistrationError() {
+    _registrationError.value = null
+  }
+
   fun postFeedback(msg: String) {
     _feedbackMessage.value = msg
   }
@@ -288,12 +313,23 @@ class JyMainViewModel(
     return "JYC-$year-${(System.currentTimeMillis() % 9000 + 1000)}"
   }
 
+  fun saveRegistrationDraft(draft: StudentRegistrationDraft) {
+    val pm = preferencesManager ?: return
+    viewModelScope.launch { pm.saveRegistrationDraft(draft) }
+  }
+
+  fun clearRegistrationDraft() {
+    val pm = preferencesManager ?: return
+    viewModelScope.launch { pm.clearRegistrationDraft() }
+  }
+
   fun registerStudent(
     fullName: String,
     gender: String,
     dateOfBirth: String,
     phoneNumber: String,
     email: String,
+    nin: String,
     residentialAddress: String,
     stateOfOrigin: String,
     localGovernmentArea: String,
@@ -305,69 +341,266 @@ class JyMainViewModel(
     targetUid: String? = null,
     onSuccess: () -> Unit = {},
   ) {
-    viewModelScope.launch {
-      _actionBusy.value = true
-      val studentId = generateUniqueStudentId()
-      val regDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-      val uid = targetUid ?: currentUserId
-      val role =
-        if (targetUid == null && _isInstructorVerified.value && !_isAdminVerified.value) "instructor"
-        else "student"
-      val initialApproval =
-        if (_isAdminVerified.value) "approved" else "pending"
-
-      val profile =
-        UserProfile(
-          userId = uid,
-          role = role,
-          studentIdNumber = studentId,
+    registerStudentSubmission(
+      submission =
+        StudentRegistrationSubmission(
           fullName = fullName,
           gender = gender,
           dateOfBirth = dateOfBirth,
-          phoneNumber = phoneNumber,
+          phone = phoneNumber,
           email = email,
+          nin = nin,
           residentialAddress = residentialAddress,
           stateOfOrigin = stateOfOrigin,
           localGovernmentArea = localGovernmentArea,
           nextOfKin = nextOfKin,
           nextOfKinPhone = nextOfKinPhone,
           passportPhotoBase64 = passportPhotoBase64,
-          selectedProgrammeId = programme.id,
-          selectedProgrammeTitle = programme.title,
+          programme = programme,
           trainingLevel = trainingLevel,
-          registrationDate = regDate,
-          approvalStatus = initialApproval,
-          paymentStatus = "unpaid",
-          courseProgressPercent = 0,
-          status = "active",
-        )
+        ),
+      targetUid = targetUid,
+      onSuccess = onSuccess,
+    )
+  }
 
-      val regRes = profileRepo.registerOrCreateUserProfile(profile, targetUid = uid, roleOverride = role)
-      if (regRes.isSuccess) {
-        if (programme.id.isNotBlank()) {
-          academicRepo.registerCourseEnrollment(
-            studentUid = uid,
-            studentName = fullName,
+  fun registerStudentSubmission(
+    submission: StudentRegistrationSubmission,
+    targetUid: String? = null,
+    onSuccess: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      _registrationError.value = null
+      _actionBusy.value = true
+      try {
+        val uid = targetUid ?: currentUserId
+        val role =
+          if (targetUid == null && _isInstructorVerified.value && !_isAdminVerified.value) "instructor"
+          else "student"
+        val initialApproval =
+          if (_isAdminVerified.value) "approved" else "pending"
+        val studentId = generateUniqueStudentId()
+        val regDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val effectiveStart = submission.startDate.trim().ifBlank { regDate }
+        val effectiveEnd =
+          submission.expectedEndDate.trim().ifBlank {
+            JyCatalogDefaults.computeExpectedEndDate(effectiveStart, submission.programme.duration)
+          }
+
+        if (submission.startDate.isNotBlank() && submission.expectedEndDate.isNotBlank()) {
+          val dateErr = JyCatalogDefaults.validateTrainingDates(effectiveStart, effectiveEnd)
+          if (dateErr != null) {
+            _registrationError.value = dateErr
+            _feedbackMessage.value = dateErr
+            return@launch
+          }
+        }
+
+        if (submission.trainingSessionId.isNotBlank()) {
+          val capRes = academicRepo.checkSessionCapacityAvailable(submission.trainingSessionId, excludeUserId = uid)
+          if (capRes.isFailure) {
+            val msg = capRes.exceptionOrNull()?.localizedMessage ?: "Selected training session is full."
+            _registrationError.value = msg
+            _feedbackMessage.value = msg
+            return@launch
+          }
+        }
+
+        val profile =
+          UserProfile(
+            userId = uid,
+            role = role,
             studentIdNumber = studentId,
-            programme = programme,
-            session = institutionSettings.value.activeSession,
+            fullName = submission.fullName,
+            gender = submission.gender,
+            dateOfBirth = submission.dateOfBirth,
+            phoneNumber = submission.phone,
+            whatsappNumber = submission.whatsappNumber,
+            email = submission.email,
+            nationality = submission.nationality.ifBlank { "Nigerian" },
+            residentialAddress = submission.residentialAddress,
+            stateOfOrigin = submission.stateOfOrigin,
+            localGovernmentArea = submission.localGovernmentArea,
+            highestQualification = submission.highestQualification,
+            institutionName = submission.institutionName,
+            academicStatus = submission.academicStatus,
+            areaOfSpecialization = submission.areaOfSpecialization,
+            computerKnowledgeLevel = submission.computerKnowledgeLevel,
+            previousTraining = submission.previousTraining,
+            existingSkills = submission.existingSkills,
+            nextOfKin = submission.nextOfKin,
+            nextOfKinRelationship = submission.nextOfKinRelationship,
+            nextOfKinPhone = submission.nextOfKinPhone,
+            nextOfKinAltPhone = submission.nextOfKinAltPhone,
+            guardianName = submission.guardianName,
+            guardianPhone = submission.guardianPhone,
+            passportPhotoBase64 = submission.passportPhotoBase64,
+            selectedProgrammeId = submission.programme.id,
+            selectedProgrammeTitle = submission.programme.title,
+            courseCategory = submission.programme.category,
+            trainingLevel = submission.trainingLevel,
+            trainingDuration = submission.programme.duration,
+            startDate = effectiveStart,
+            expectedEndDate = effectiveEnd,
+            trainingSessionId = submission.trainingSessionId,
+            trainingSessionLabel = submission.trainingSessionLabel,
+            trainingLocation = submission.trainingLocation.ifBlank { JyCatalogDefaults.LOCATION_ABUJA },
+            trainingMode = submission.trainingMode.ifBlank { JyCatalogDefaults.MODE_PHYSICAL },
+            trainingStatus = "upcoming",
+            declarationAccepted = submission.declarationAccepted,
+            registrationDate = regDate,
+            approvalStatus = initialApproval,
+            paymentStatus = "unpaid",
+            courseProgressPercent = 0,
+            status = "active",
           )
+
+        if (role == "student") {
+          val validNin = JyCatalogDefaults.normalizeAndValidateNin(submission.nin)
+          if (validNin == null) {
+            val msg = "A valid 11-digit National Identification Number (NIN) is compulsory for student registration."
+            _registrationError.value = msg
+            _feedbackMessage.value = msg
+            return@launch
+          }
+
+          when (val ninRes = StudentNinClient.registerStudentWithNin(profile = profile, rawNin = validNin, targetUid = uid)) {
+            is StudentNinResult.Success -> {
+              if (submission.programme.id.isNotBlank()) {
+                academicRepo.registerCourseEnrollment(
+                  studentUid = uid,
+                  studentName = submission.fullName,
+                  studentIdNumber = ninRes.studentIdNumber.ifBlank { studentId },
+                  programme = submission.programme,
+                  session = institutionSettings.value.activeSession,
+                  trainingLocation = profile.trainingLocation,
+                  trainingMode = profile.trainingMode,
+                  trainingSessionId = profile.trainingSessionId,
+                  trainingSessionLabel = profile.trainingSessionLabel,
+                  startDate = effectiveStart,
+                  expectedEndDate = effectiveEnd,
+                )
+              }
+              preferencesManager?.clearRegistrationDraft()
+              _registrationError.value = null
+              _feedbackMessage.value =
+                "Registration completed! Reg No: ${ninRes.studentIdNumber.ifBlank { studentId }} (NIN verified)"
+              onSuccess()
+            }
+            is StudentNinResult.DuplicateNin -> {
+              _registrationError.value = ninRes.message
+              _feedbackMessage.value = ninRes.message
+            }
+            is StudentNinResult.ServiceUnavailable -> {
+              _registrationError.value = ninRes.message
+              _feedbackMessage.value = ninRes.message
+            }
+            is StudentNinResult.Failed -> {
+              _registrationError.value = ninRes.message
+              _feedbackMessage.value = ninRes.message
+            }
+          }
+        } else {
+          val regRes = profileRepo.registerOrCreateUserProfile(profile, targetUid = uid, roleOverride = role)
+          if (regRes.isSuccess) {
+            if (submission.programme.id.isNotBlank()) {
+              academicRepo.registerCourseEnrollment(
+                studentUid = uid,
+                studentName = submission.fullName,
+                studentIdNumber = studentId,
+                programme = submission.programme,
+                session = institutionSettings.value.activeSession,
+                trainingLocation = profile.trainingLocation,
+                trainingMode = profile.trainingMode,
+                trainingSessionId = profile.trainingSessionId,
+                trainingSessionLabel = profile.trainingSessionLabel,
+                startDate = effectiveStart,
+                expectedEndDate = effectiveEnd,
+              )
+            }
+            preferencesManager?.clearRegistrationDraft()
+            _registrationError.value = null
+            _feedbackMessage.value = "Registration completed! Reg No: $studentId"
+            onSuccess()
+          } else {
+            val errMsg = "Registration failed: ${regRes.exceptionOrNull()?.localizedMessage ?: "Unknown error"}"
+            _registrationError.value = errMsg
+            _feedbackMessage.value = errMsg
+          }
         }
-        if (_isAdminVerified.value) {
-          profileRepo.logAdminActivity(
-            actorName = actorDisplayName(),
-            action = "REGISTER_STUDENT",
-            targetId = uid,
-            details = "Registered $fullName ($studentId) for ${programme.title}",
-          )
-        }
-        _feedbackMessage.value = "Registration completed! Reg No: $studentId"
-        onSuccess()
-      } else {
-        _feedbackMessage.value =
-          "Registration failed: ${regRes.exceptionOrNull()?.localizedMessage ?: "Unknown error"}"
+      } finally {
+        _actionBusy.value = false
       }
-      _actionBusy.value = false
+    }
+  }
+
+  fun linkLegacyStudentNin(
+    nin: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      _actionBusy.value = true
+      try {
+        val validNin = JyCatalogDefaults.normalizeAndValidateNin(nin)
+        if (validNin == null) {
+          _feedbackMessage.value = "Please enter a valid 11-digit National Identification Number (NIN)."
+          return@launch
+        }
+        when (val res = StudentNinClient.linkLegacyStudentNin(rawNin = validNin, targetUid = currentUserId)) {
+          is StudentNinResult.Success -> {
+            _feedbackMessage.value =
+              "NIN verified and linked (${JyCatalogDefaults.maskNinLast4(res.ninLast4)}). Your existing records remain intact."
+            onSuccess()
+          }
+          is StudentNinResult.DuplicateNin -> _feedbackMessage.value = res.message
+          is StudentNinResult.ServiceUnavailable -> _feedbackMessage.value = res.message
+          is StudentNinResult.Failed -> _feedbackMessage.value = res.message
+        }
+      } finally {
+        _actionBusy.value = false
+      }
+    }
+  }
+
+  fun correctStudentNinAdmin(
+    targetUid: String,
+    studentName: String,
+    newNin: String,
+    reason: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      _actionBusy.value = true
+      try {
+        val adminCheck = AdminAuthClient.verifyCurrentAdminAccess()
+        if (adminCheck.isFailure) {
+          _feedbackMessage.value =
+            adminCheck.exceptionOrNull()?.localizedMessage
+              ?: "Owner Administrator verification required to correct student NIN."
+          return@launch
+        }
+        val validNin = JyCatalogDefaults.normalizeAndValidateNin(newNin)
+        if (validNin == null) {
+          _feedbackMessage.value = "Please enter a valid 11-digit National Identification Number (NIN)."
+          return@launch
+        }
+        if (reason.trim().length < 3) {
+          _feedbackMessage.value = "Provide a brief administrative reason for the NIN correction."
+          return@launch
+        }
+        when (val res = StudentNinClient.correctStudentNinAdmin(targetUid = targetUid, newNin = validNin, reason = reason)) {
+          is StudentNinResult.Success -> {
+            _feedbackMessage.value =
+              "Updated NIN for $studentName (${JyCatalogDefaults.maskNinLast4(res.ninLast4)})."
+            onSuccess()
+          }
+          is StudentNinResult.DuplicateNin -> _feedbackMessage.value = res.message
+          is StudentNinResult.ServiceUnavailable -> _feedbackMessage.value = res.message
+          is StudentNinResult.Failed -> _feedbackMessage.value = res.message
+        }
+      } finally {
+        _actionBusy.value = false
+      }
     }
   }
 
@@ -598,7 +831,99 @@ class JyMainViewModel(
     }
   }
 
-  fun enrollInProgramme(programme: Programme, onDone: () -> Unit = {}) {
+  fun updateStudentScheduleAndStatusAdmin(
+    student: UserProfile,
+    startDate: String,
+    expectedEndDate: String,
+    trainingSessionId: String,
+    trainingSessionLabel: String,
+    trainingLocation: String,
+    trainingMode: String,
+    trainingStatus: String,
+    practicalAssignmentsCompleted: Int,
+    reasonNote: String = "",
+    onDone: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      _actionBusy.value = true
+      if (trainingSessionId.isNotBlank() && trainingSessionId != student.trainingSessionId) {
+        val capRes = academicRepo.checkSessionCapacityAvailable(trainingSessionId, excludeUserId = student.userId)
+        if (capRes.isFailure) {
+          _feedbackMessage.value = capRes.exceptionOrNull()?.localizedMessage ?: "Target session is full."
+          _actionBusy.value = false
+          return@launch
+        }
+      }
+      val res =
+        profileRepo.adminUpdateStudentScheduleAndStatus(
+          student = student,
+          startDate = startDate,
+          expectedEndDate = expectedEndDate,
+          trainingSessionId = trainingSessionId,
+          trainingSessionLabel = trainingSessionLabel,
+          trainingLocation = trainingLocation,
+          trainingMode = trainingMode,
+          trainingStatus = trainingStatus,
+          practicalAssignmentsCompleted = practicalAssignmentsCompleted,
+          reasonNote = reasonNote,
+          actorName = actorDisplayName(),
+        )
+      _feedbackMessage.value =
+        if (res.isSuccess) {
+          onDone()
+          "Updated schedule & status for ${student.fullName} (${JyCatalogDefaults.formatTrainingStatusLabel(trainingStatus)})."
+        } else {
+          "Schedule update failed: ${res.exceptionOrNull()?.localizedMessage}"
+        }
+      _actionBusy.value = false
+    }
+  }
+
+  fun saveTrainingSessionAdmin(session: TrainingSessionConfig, onDone: () -> Unit = {}) {
+    viewModelScope.launch {
+      _actionBusy.value = true
+      val res = academicRepo.saveTrainingSession(session)
+      if (res.isSuccess && _isAdminVerified.value) {
+        profileRepo.logAdminActivity(
+          actorName = actorDisplayName(),
+          action = "SAVE_TRAINING_SESSION",
+          targetId = res.getOrDefault(session.id),
+          details = "Saved session '${session.label}' (${session.location}, cap=${session.maxCapacity})",
+        )
+      }
+      _feedbackMessage.value =
+        if (res.isSuccess) {
+          onDone()
+          "Training session '${session.label}' saved."
+        } else {
+          "Failed to save session: ${res.exceptionOrNull()?.localizedMessage}"
+        }
+      _actionBusy.value = false
+    }
+  }
+
+  fun toggleTrainingSessionActiveAdmin(session: TrainingSessionConfig) {
+    viewModelScope.launch {
+      _actionBusy.value = true
+      val next = !session.active
+      val res = academicRepo.toggleTrainingSessionActive(session.id, next)
+      _feedbackMessage.value =
+        if (res.isSuccess) "${session.label} marked ${if (next) "Active" else "Paused"}."
+        else "Session update failed: ${res.exceptionOrNull()?.localizedMessage}"
+      _actionBusy.value = false
+    }
+  }
+
+  fun enrollInProgramme(
+    programme: Programme,
+    trainingLocation: String = JyCatalogDefaults.LOCATION_ABUJA,
+    trainingMode: String = JyCatalogDefaults.MODE_PHYSICAL,
+    trainingSessionId: String = "",
+    trainingSessionLabel: String = "",
+    startDate: String = JyCatalogDefaults.todayIsoDate(),
+    expectedEndDate: String = "",
+    onDone: () -> Unit = {},
+  ) {
     val profile = (userProfileState.value as? UiState.Success)?.data
     if (profile == null) {
       _feedbackMessage.value = "Complete your student registration profile before registering for a course."
@@ -613,6 +938,12 @@ class JyMainViewModel(
           studentIdNumber = profile.studentIdNumber,
           programme = programme,
           session = institutionSettings.value.activeSession,
+          trainingLocation = trainingLocation,
+          trainingMode = trainingMode,
+          trainingSessionId = trainingSessionId,
+          trainingSessionLabel = trainingSessionLabel,
+          startDate = startDate,
+          expectedEndDate = expectedEndDate,
         )
       _feedbackMessage.value =
         if (res.isSuccess) {
@@ -1024,12 +1355,39 @@ class JyMainViewModel(
     studentIdNumber: String,
     programmeId: String,
     programmeTitle: String,
+    courseDuration: String = "",
+    trainingLocation: String = JyCatalogDefaults.LOCATION_ABUJA,
     graduationDate: String,
     onDone: () -> Unit = {},
   ) {
     val settings = institutionSettings.value
     viewModelScope.launch {
       _actionBusy.value = true
+      val studentRecord = allUsersAdmin.value.firstOrNull { it.userId == studentUid }
+      val enrRecord =
+        enrollments.value.firstOrNull { it.userId == studentUid && it.programmeId == programmeId }
+      val confirmed =
+        (studentRecord?.trainingStatus == "completed" ||
+          studentRecord?.status == "graduated" ||
+          enrRecord?.trainingStatus == "completed" ||
+          enrRecord?.status in listOf("completed", "graduated"))
+      if (!confirmed && (studentRecord != null || enrRecord != null)) {
+        _feedbackMessage.value =
+          "Confirm training completion for $studentName before issuing a certificate."
+        _actionBusy.value = false
+        return@launch
+      }
+      val resolvedDuration =
+        courseDuration.ifBlank {
+          programmes.value.firstOrNull { it.id == programmeId }?.duration
+            ?: studentRecord?.trainingDuration.orEmpty()
+        }
+      val resolvedLocation =
+        trainingLocation.ifBlank {
+          enrRecord?.trainingLocation?.ifBlank { null }
+            ?: studentRecord?.trainingLocation?.ifBlank { null }
+            ?: JyCatalogDefaults.LOCATION_ABUJA
+        }
       val res =
         academicRepo.issueCertificate(
           studentUid = studentUid,
@@ -1037,6 +1395,8 @@ class JyMainViewModel(
           studentIdNumber = studentIdNumber,
           programmeId = programmeId,
           programmeTitle = programmeTitle,
+          courseDuration = resolvedDuration,
+          trainingLocation = resolvedLocation,
           graduationDate = graduationDate,
           signatoryName = settings.signatoryName,
           signatoryTitle = settings.signatoryTitle,
@@ -1057,6 +1417,21 @@ class JyMainViewModel(
           "Certificate issuance failed: ${res.exceptionOrNull()?.localizedMessage}"
         }
       _actionBusy.value = false
+    }
+  }
+
+  fun verifyCertificateByCode(
+    code: String,
+    onResult: (Certificate?, String?) -> Unit,
+  ) {
+    viewModelScope.launch {
+      val res = academicRepo.verifyCertificateByCode(code)
+      if (res.isSuccess) {
+        val cert = res.getOrNull()
+        onResult(cert, if (cert == null) "No JY-Computers certificate found matching '$code'." else null)
+      } else {
+        onResult(null, res.exceptionOrNull()?.localizedMessage ?: "Verification lookup failed.")
+      }
     }
   }
 

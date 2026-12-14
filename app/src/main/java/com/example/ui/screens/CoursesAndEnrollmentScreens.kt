@@ -20,11 +20,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -34,6 +37,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -47,11 +52,13 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -70,6 +77,7 @@ import com.example.data.model.InstructorRole
 import com.example.data.model.JyCatalogDefaults
 import com.example.data.model.LearningMaterial
 import com.example.data.model.Programme
+import com.example.data.model.TrainingSessionConfig
 import com.example.data.model.UserProfile
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.JyBusinessFooter
@@ -80,6 +88,8 @@ import com.example.ui.theme.JyCrimson
 import com.example.ui.theme.JyCrimsonContainer
 import com.example.ui.theme.JyEmerald
 import com.example.ui.theme.JyEmeraldContainer
+import com.example.ui.theme.JyGold
+import com.example.ui.theme.JyGoldContainer
 import com.example.util.ExportAndPdfUtil
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -124,11 +134,34 @@ fun CourseCatalogueScreen(
               category = it.category,
               level = it.level,
               scheduleText = it.scheduleText,
+              outlineTopics = it.outlineTopics,
+              practicalAssignmentsCount = it.practicalAssignmentsCount,
+              certificateEligible = it.certificateEligible,
+              registrationFeeNaira = it.registrationFeeNaira,
+              requiresFullUpfront = it.requiresFullUpfront,
+              active = true,
             )
           }
         }
       val visible = if (isAdmin) base else base.filter { it.active }
       if (selectedCategory == "All") visible else visible.filter { it.category == selectedCategory }
+    }
+
+  val categoryOptions =
+    remember(programmes) {
+      val defaults =
+        listOf(
+          "All",
+          "Foundation",
+          "Office Productivity",
+          "Data & Databases",
+          "Design & Publishing",
+          "Diploma",
+          "Hardware",
+          "Software",
+        )
+      val extras = programmes.map { it.category }.filter { it.isNotBlank() && it !in defaults }.distinct()
+      defaults + extras
     }
 
   if (editingProgramme != null) {
@@ -195,7 +228,7 @@ fun CourseCatalogueScreen(
         ) {
           item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              items(listOf("All", "Foundation", "Diploma", "Hardware", "Software")) { cat ->
+              items(categoryOptions) { cat ->
                 FilterChip(
                   selected = selectedCategory == cat,
                   onClick = { selectedCategory = cat },
@@ -207,6 +240,8 @@ fun CourseCatalogueScreen(
 
           items(displayProgrammes, key = { it.id }) { prog ->
             val enrolledCount = enrollmentCounts[prog.id] ?: 0
+            val requiresUpfront =
+              JyCatalogDefaults.isComputerBasicsProgramme(prog.id, prog.title, prog.requiresFullUpfront)
             Card(
               modifier = Modifier.fillMaxWidth(),
               shape = RoundedCornerShape(18.dp),
@@ -219,25 +254,42 @@ fun CourseCatalogueScreen(
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusPill(
-                      text = prog.category,
-                      containerColor = MaterialTheme.colorScheme.primaryContainer,
-                      contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    StatusPill(
-                      text = prog.level.ifBlank { "All Levels" },
-                      containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                      contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    if (isAdmin) {
+                  LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                  ) {
+                    item {
                       StatusPill(
-                        text = if (prog.active) "AVAILABLE" else "DISABLED",
-                        containerColor = if (prog.active) JyEmeraldContainer else JyCrimsonContainer,
-                        contentColor = if (prog.active) JyEmerald else JyCrimson,
+                        text = prog.category,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                       )
                     }
+                    item {
+                      StatusPill(
+                        text = prog.level.ifBlank { "All Levels" },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                      )
+                    }
+                    item {
+                      StatusPill(
+                        text = if (requiresUpfront) "100% UPFRONT" else "70% MIN DEPOSIT",
+                        containerColor = if (requiresUpfront) JyGoldContainer else JyEmeraldContainer,
+                        contentColor = if (requiresUpfront) JyGold else JyEmerald,
+                      )
+                    }
+                    if (isAdmin) {
+                      item {
+                        StatusPill(
+                          text = if (prog.active) "AVAILABLE" else "DISABLED",
+                          containerColor = if (prog.active) JyEmeraldContainer else JyCrimsonContainer,
+                          contentColor = if (prog.active) JyEmerald else JyCrimson,
+                        )
+                      }
+                    }
                   }
+                  Spacer(modifier = Modifier.width(8.dp))
                   Text(
                     text = JyCatalogDefaults.formatNaira(prog.feeNaira),
                     style = MaterialTheme.typography.titleLarge,
@@ -253,12 +305,20 @@ fun CourseCatalogueScreen(
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                if (prog.outlineTopics.isNotEmpty()) {
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Text(
+                    "Syllabus: ${prog.outlineTopics.joinToString(" • ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                   Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(
-                    "Duration: ${prog.duration} • ${prog.scheduleText}",
+                    "Duration: ${prog.duration} • Practicals: ${prog.practicalAssignmentsCount} • ${if (prog.certificateEligible) "Certificate Eligible" else "Workshop"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.SemiBold,
@@ -266,10 +326,10 @@ fun CourseCatalogueScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                  Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                  Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(
-                    "$enrolledCount enrolled student(s)",
+                    "Locations: Abuja & Nasarawa • Modes: Physical / Home • $enrolledCount enrolled",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
@@ -378,8 +438,10 @@ fun CourseRegistrationScreen(
   allUsers: List<UserProfile>,
   programmes: List<Programme>,
   enrollments: List<Enrollment>,
+  trainingSessions: List<TrainingSessionConfig> = emptyList(),
   isBusy: Boolean,
-  onEnroll: (Programme) -> Unit,
+  onEnroll: (Programme) -> Unit = {},
+  onEnrollWithSchedule: ((Programme, String, String, String, String, String, String) -> Unit)? = null,
   onAssignStudentToCourse: (UserProfile, Programme) -> Unit,
   onUpdateEnrollmentStatus: (String, String) -> Unit,
   onNotify: (String) -> Unit,
@@ -403,16 +465,113 @@ fun CourseRegistrationScreen(
             category = it.category,
             level = it.level,
             scheduleText = it.scheduleText,
+            outlineTopics = it.outlineTopics,
+            practicalAssignmentsCount = it.practicalAssignmentsCount,
+            certificateEligible = it.certificateEligible,
+            registrationFeeNaira = it.registrationFeeNaira,
+            requiresFullUpfront = it.requiresFullUpfront,
             active = true,
           )
         }
       }
     }
 
+  val effectiveSessions =
+    remember(trainingSessions) {
+      trainingSessions
+        .filter { it.active }
+        .ifEmpty {
+          JyCatalogDefaults.DEFAULT_TRAINING_SESSIONS.map {
+            TrainingSessionConfig(
+              id = it.id,
+              label = it.label,
+              startTime = it.startTime,
+              endTime = it.endTime,
+              location = it.location,
+              maxCapacity = it.maxCapacity,
+              daysOfWeek = it.daysOfWeek,
+              scheduleSummary = it.scheduleSummary,
+              active = true,
+            )
+          }
+        }
+    }
+
   var selectedStudent by remember(students) { mutableStateOf(students.firstOrNull()) }
   var selectedCourse by remember(effectiveProgrammes) { mutableStateOf(effectiveProgrammes.firstOrNull()) }
   var stuExpanded by remember { mutableStateOf(false) }
   var courseExpanded by remember { mutableStateOf(false) }
+
+  // Schedule selector for student course registration
+  var chosenLocation by remember { mutableStateOf(JyCatalogDefaults.LOCATION_ABUJA) }
+  var chosenMode by remember { mutableStateOf(JyCatalogDefaults.MODE_PHYSICAL) }
+  var chosenStartDate by remember { mutableStateOf(JyCatalogDefaults.todayIsoDate()) }
+  var chosenEndDate by remember(effectiveProgrammes) {
+    mutableStateOf(
+      JyCatalogDefaults.computeExpectedEndDate(
+        JyCatalogDefaults.todayIsoDate(),
+        effectiveProgrammes.firstOrNull()?.duration ?: "1 Month",
+      )
+    )
+  }
+  var chosenSessionId by remember(effectiveSessions) {
+    mutableStateOf(
+      effectiveSessions.firstOrNull { it.location == JyCatalogDefaults.LOCATION_ABUJA }?.id
+        ?: effectiveSessions.firstOrNull()?.id.orEmpty()
+    )
+  }
+  var showStartPicker by remember { mutableStateOf(false) }
+  var showEndPicker by remember { mutableStateOf(false) }
+
+  val locationSessions =
+    remember(effectiveSessions, chosenLocation) {
+      effectiveSessions.filter { it.location == chosenLocation }.ifEmpty { effectiveSessions }
+    }
+  val activeChosenSession =
+    remember(locationSessions, chosenSessionId) {
+      locationSessions.firstOrNull { it.id == chosenSessionId } ?: locationSessions.firstOrNull()
+    }
+
+  if (showStartPicker) {
+    val state = rememberDatePickerState(JyCatalogDefaults.parseIsoDateMillis(chosenStartDate) ?: System.currentTimeMillis())
+    DatePickerDialog(
+      onDismissRequest = { showStartPicker = false },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            state.selectedDateMillis?.let { millis ->
+              chosenStartDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
+              chosenEndDate =
+                JyCatalogDefaults.computeExpectedEndDate(
+                  chosenStartDate,
+                  selectedCourse?.duration ?: "1 Month",
+                )
+            }
+            showStartPicker = false
+          }
+        ) { Text("Select") }
+      },
+      dismissButton = { TextButton(onClick = { showStartPicker = false }) { Text("Cancel") } },
+    ) { DatePicker(state = state) }
+  }
+
+  if (showEndPicker) {
+    val state = rememberDatePickerState(JyCatalogDefaults.parseIsoDateMillis(chosenEndDate) ?: System.currentTimeMillis())
+    DatePickerDialog(
+      onDismissRequest = { showEndPicker = false },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            state.selectedDateMillis?.let { millis ->
+              chosenEndDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
+            }
+            showEndPicker = false
+          }
+        ) { Text("Select") }
+      },
+      dismissButton = { TextButton(onClick = { showEndPicker = false }) { Text("Cancel") } },
+    ) { DatePicker(state = state) }
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("course_registration_list"),
@@ -499,6 +658,11 @@ fun CourseRegistrationScreen(
         )
       }
       items(enrollments, key = { it.id }) { enr ->
+        val payStatusText =
+          JyCatalogDefaults.derivePaymentDisplayStatus(
+            totalFeeNaira = enr.totalFeeNaira,
+            amountPaidNaira = enr.amountPaidNaira,
+          )
         Card(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(16.dp),
@@ -517,17 +681,41 @@ fun CourseRegistrationScreen(
                 }
               }
               StatusPill(
-                text = enr.status.uppercase(),
+                text = JyCatalogDefaults.formatTrainingStatusLabel(
+                  enr.trainingStatus.ifBlank { enr.status }
+                ).uppercase(),
                 containerColor = JyEmeraldContainer,
                 contentColor = JyEmerald,
               )
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-              "Fee: ${JyCatalogDefaults.formatNaira(enr.totalFeeNaira)} • Paid: ${JyCatalogDefaults.formatNaira(enr.amountPaidNaira)} • Balance: ${JyCatalogDefaults.formatNaira(enr.outstandingNaira)}",
+              "Location: ${enr.trainingLocation.ifBlank { JyCatalogDefaults.LOCATION_ABUJA }} • Mode: ${enr.trainingMode.ifBlank { JyCatalogDefaults.MODE_PHYSICAL }}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (enr.trainingSessionLabel.isNotBlank() || enr.startDate.isNotBlank()) {
+              Text(
+                listOfNotNull(
+                  enr.trainingSessionLabel.takeIf { it.isNotBlank() },
+                  if (enr.startDate.isNotBlank()) "${enr.startDate} → ${enr.expectedEndDate}" else null,
+                ).joinToString(" • "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Text(
+              "Fee: ${JyCatalogDefaults.formatNaira(enr.totalFeeNaira)} • Paid: ${JyCatalogDefaults.formatNaira(enr.amountPaidNaira)} • Balance: ${JyCatalogDefaults.formatNaira(enr.outstandingNaira)} ($payStatusText)",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (enr.balanceDueDate.isNotBlank() && enr.outstandingNaira > 0L) {
+              Text(
+                "Balance Due Date: ${enr.balanceDueDate} • Min Initial: ${JyCatalogDefaults.formatNaira(enr.minimumInitialPaymentNaira)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = JyGold,
+              )
+            }
             Spacer(modifier = Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               OutlinedButton(
@@ -567,11 +755,11 @@ fun CourseRegistrationScreen(
                 }
               }
             }
-            if (isAdmin && enr.status != "completed") {
+            if (isAdmin && enr.status != "completed" && enr.status != "graduated") {
               Spacer(modifier = Modifier.height(8.dp))
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onUpdateEnrollmentStatus(enr.id, "completed") }) {
-                  Text("Mark Completed")
+                  Text("Confirm Training Completed")
                 }
                 OutlinedButton(onClick = { onUpdateEnrollmentStatus(enr.id, "graduated") }) {
                   Text("Mark Graduated")
@@ -585,6 +773,92 @@ fun CourseRegistrationScreen(
 
     if (!isAdmin) {
       item {
+        Card(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(18.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeader("Preferred Schedule for New Course")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              items(JyCatalogDefaults.TRAINING_LOCATIONS) { loc ->
+                FilterChip(
+                  selected = chosenLocation == loc,
+                  onClick = {
+                    chosenLocation = loc
+                    effectiveSessions.firstOrNull { it.location == loc }?.let { chosenSessionId = it.id }
+                  },
+                  label = { Text(loc.substringBefore("–").trim()) },
+                )
+              }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              items(JyCatalogDefaults.TRAINING_MODES) { mode ->
+                FilterChip(
+                  selected = chosenMode == mode,
+                  onClick = { chosenMode = mode },
+                  label = { Text(mode.substringBefore("(").trim()) },
+                )
+              }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedTextField(
+                value = chosenStartDate,
+                onValueChange = { chosenStartDate = it },
+                label = { Text("Start Date") },
+                trailingIcon = {
+                  IconButton(onClick = { showStartPicker = true }) {
+                    Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick start date")
+                  }
+                },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedTextField(
+                value = chosenEndDate,
+                onValueChange = { chosenEndDate = it },
+                label = { Text("Expected End") },
+                trailingIcon = {
+                  IconButton(onClick = { showEndPicker = true }) {
+                    Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick end date")
+                  }
+                },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+            }
+            locationSessions.forEach { sess ->
+              val occ = enrollments.count { it.trainingSessionId == sess.id && it.status == "active" }
+              val hasSpace = JyCatalogDefaults.hasSessionCapacity(sess.maxCapacity, occ)
+              Surface(
+                color =
+                  if (activeChosenSession?.id == sess.id) MaterialTheme.colorScheme.primaryContainer
+                  else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(10.dp),
+                modifier =
+                  Modifier.fillMaxWidth().clickable(enabled = hasSpace || chosenMode == JyCatalogDefaults.MODE_HOME) {
+                    chosenSessionId = sess.id
+                  },
+              ) {
+                Row(
+                  modifier = Modifier.padding(10.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(sess.label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                  StatusPill(
+                    text = if (hasSpace) "$occ/${sess.maxCapacity}" else "FULL",
+                    containerColor = if (hasSpace) JyEmeraldContainer else JyCrimsonContainer,
+                    contentColor = if (hasSpace) JyEmerald else JyCrimson,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      item {
         Spacer(modifier = Modifier.height(4.dp))
         Text(
           "Available Courses to Register",
@@ -595,6 +869,7 @@ fun CourseRegistrationScreen(
 
       items(effectiveProgrammes.filter { it.active }, key = { "reg_${it.id}" }) { prog ->
         val alreadyEnrolled = prog.id in enrolledIds
+        val reqUpfront = JyCatalogDefaults.isComputerBasicsProgramme(prog.id, prog.title, prog.requiresFullUpfront)
         Card(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(16.dp),
@@ -612,9 +887,33 @@ fun CourseRegistrationScreen(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
               )
+              Text(
+                if (reqUpfront) "100% Upfront Required" else "Min 70% Initial Deposit • Balance within 1 month",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
             }
             Button(
-              onClick = { onEnroll(prog) },
+              onClick = {
+                val computedEnd =
+                  chosenEndDate.ifBlank { JyCatalogDefaults.computeExpectedEndDate(chosenStartDate, prog.duration) }
+                val dateErr = JyCatalogDefaults.validateTrainingDates(chosenStartDate, computedEnd)
+                if (dateErr != null) {
+                  onNotify(dateErr)
+                } else if (onEnrollWithSchedule != null) {
+                  onEnrollWithSchedule(
+                    prog,
+                    chosenLocation,
+                    chosenMode,
+                    activeChosenSession?.id.orEmpty(),
+                    activeChosenSession?.label.orEmpty(),
+                    chosenStartDate,
+                    computedEnd,
+                  )
+                } else {
+                  onEnroll(prog)
+                }
+              },
               enabled = !alreadyEnrolled && !isBusy,
               modifier = Modifier.testTag("enroll_${prog.id}_button"),
             ) {
@@ -643,13 +942,18 @@ private fun ProgrammeEditorDialog(
   var description by remember { mutableStateOf(initial.description) }
   var duration by remember { mutableStateOf(initial.duration.ifBlank { "3 Months" }) }
   var feeStr by remember { mutableStateOf(if (initial.feeNaira > 0) initial.feeNaira.toString() else "50000") }
+  var regFeeStr by remember { mutableStateOf(initial.registrationFeeNaira.toString()) }
+  var practicalsStr by remember { mutableStateOf(initial.practicalAssignmentsCount.toString()) }
+  var outlineText by remember { mutableStateOf(initial.outlineTopics.joinToString("\n")) }
+  var certificateEligible by remember { mutableStateOf(initial.certificateEligible) }
+  var requiresFullUpfront by remember { mutableStateOf(initial.requiresFullUpfront) }
   var category by remember { mutableStateOf(initial.category.ifBlank { "Foundation" }) }
   var level by remember { mutableStateOf(initial.level.ifBlank { "All Levels" }) }
   var levelExpanded by remember { mutableStateOf(false) }
   var instructorUid by remember { mutableStateOf(initial.instructorUid) }
   var instructorName by remember { mutableStateOf(initial.instructorName.ifBlank { "JY-Computers Faculty" }) }
   var instExpanded by remember { mutableStateOf(false) }
-  var scheduleText by remember { mutableStateOf(initial.scheduleText.ifBlank { "Mon - Wed • 10:00 AM" }) }
+  var scheduleText by remember { mutableStateOf(initial.scheduleText.ifBlank { "Mon - Fri • 9:00 AM - 11:00 AM" }) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -662,7 +966,9 @@ private fun ProgrammeEditorDialog(
         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Course Title") }, singleLine = true)
         OutlinedTextField(value = duration, onValueChange = { duration = it }, label = { Text("Duration (e.g. 6 Months)") }, singleLine = true)
         OutlinedTextField(value = feeStr, onValueChange = { feeStr = it.filter { c -> c.isDigit() } }, label = { Text("Course Fee (₦)") }, singleLine = true)
-        OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category (Foundation/Diploma/Hardware/Software)") }, singleLine = true)
+        OutlinedTextField(value = regFeeStr, onValueChange = { regFeeStr = it.filter { c -> c.isDigit() } }, label = { Text("Registration Fee (₦)") }, singleLine = true)
+        OutlinedTextField(value = practicalsStr, onValueChange = { practicalsStr = it.filter { c -> c.isDigit() } }, label = { Text("Practical Assignments Count") }, singleLine = true)
+        OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category (Foundation/Office Productivity/Data & Databases/Design & Publishing/Diploma/Hardware/Software)") }, singleLine = true)
         ExposedDropdownMenuBox(expanded = levelExpanded, onExpandedChange = { levelExpanded = it }) {
           OutlinedTextField(
             value = level,
@@ -720,12 +1026,36 @@ private fun ProgrammeEditorDialog(
         }
         OutlinedTextField(value = scheduleText, onValueChange = { scheduleText = it }, label = { Text("Class Schedule") }, singleLine = true)
         OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Course Description") })
+        OutlinedTextField(
+          value = outlineText,
+          onValueChange = { outlineText = it },
+          label = { Text("Syllabus Outline Topics (one per line)") },
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Certificate Eligible", style = MaterialTheme.typography.bodyMedium)
+          Switch(checked = certificateEligible, onCheckedChange = { certificateEligible = it })
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Require 100% Upfront Payment", style = MaterialTheme.typography.bodyMedium)
+          Switch(checked = requiresFullUpfront, onCheckedChange = { requiresFullUpfront = it })
+        }
       }
     },
     confirmButton = {
       TextButton(
         onClick = {
           val fee = feeStr.toLongOrNull() ?: 0L
+          val regFee = regFeeStr.toLongOrNull() ?: 0L
+          val practicals = (practicalsStr.toIntOrNull() ?: 5).coerceIn(0, 100)
+          val topics = outlineText.lines().map { it.trim() }.filter { it.isNotBlank() }
           if (title.isNotBlank() && duration.isNotBlank()) {
             onSave(
               initial.copy(
@@ -733,6 +1063,11 @@ private fun ProgrammeEditorDialog(
                 description = description,
                 duration = duration,
                 feeNaira = fee,
+                registrationFeeNaira = regFee,
+                practicalAssignmentsCount = practicals,
+                outlineTopics = topics,
+                certificateEligible = certificateEligible,
+                requiresFullUpfront = requiresFullUpfront,
                 category = category,
                 level = level,
                 instructorUid = instructorUid,

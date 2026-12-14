@@ -98,9 +98,21 @@ object AdminAuthClient {
   private fun isDebugDirectSessionAllowed(): Boolean =
     BuildConfig.DEBUG && allowDebugDirectSessionForTests
 
+  fun resolveBackendBaseUrl(override: String? = null): String = effectiveEndpoint(override)
+
   private fun effectiveEndpoint(override: String? = null): String {
     var raw = (override ?: endpointOverride ?: BuildConfig.ADMIN_AUTH_ENDPOINT_URL).trim().trimEnd('/')
-    val knownSuffixes = listOf("/admin/login", "/admin/verify", "/admin/recover", "/admin/setup", "/health")
+    val knownSuffixes =
+      listOf(
+        "/admin/students/nin-correction",
+        "/students/verify-legacy-nin",
+        "/students/register-nin",
+        "/admin/login",
+        "/admin/verify",
+        "/admin/recover",
+        "/admin/setup",
+        "/health",
+      )
     for (suffix in knownSuffixes) {
       if (raw.lowercase().endsWith(suffix)) {
         raw = raw.dropLast(suffix.length).trimEnd('/')

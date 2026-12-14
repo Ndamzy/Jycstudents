@@ -84,6 +84,8 @@ abstract class FirestoreEmulatorTestBase {
     com.example.data.remote.AdminAuthClient.allowDebugDirectSessionForTests = false
     com.example.data.remote.AdminAuthClient.httpClientOverride = null
     com.example.data.remote.AdminAuthClient.endpointOverride = null
+    com.example.data.remote.StudentNinClient.httpClientOverride = null
+    com.example.data.remote.StudentNinClient.endpointOverride = null
   }
 
   private fun toFirestoreValue(value: Any?): JSONObject =
@@ -146,6 +148,61 @@ abstract class FirestoreEmulatorTestBase {
         "Emulator owner upsert failed for $cleanPath: HTTP $code $errText"
       }
     }
+  }
+
+  protected suspend fun seedStudentProfileWithEmulatorOwner(
+    profile: com.example.data.model.UserProfile,
+    ninHmac: String = "",
+    ninLast4: String = "",
+    ninVerified: Boolean = false,
+  ) {
+    val uid = profile.userId
+    val userFields =
+      mutableMapOf<String, Any?>(
+        "userId" to uid,
+        "role" to profile.role,
+        "studentIdNumber" to profile.studentIdNumber,
+        "fullName" to profile.fullName,
+        "gender" to profile.gender,
+        "dateOfBirth" to profile.dateOfBirth,
+        "phoneNumber" to profile.phoneNumber,
+        "email" to profile.email,
+        "residentialAddress" to profile.residentialAddress,
+        "stateOfOrigin" to profile.stateOfOrigin,
+        "localGovernmentArea" to profile.localGovernmentArea,
+        "nextOfKin" to profile.nextOfKin,
+        "nextOfKinPhone" to profile.nextOfKinPhone,
+        "passportPhotoBase64" to profile.passportPhotoBase64,
+        "selectedProgrammeId" to profile.selectedProgrammeId,
+        "selectedProgrammeTitle" to profile.selectedProgrammeTitle,
+        "trainingLevel" to profile.trainingLevel,
+        "registrationDate" to profile.registrationDate,
+        "approvalStatus" to profile.approvalStatus,
+        "paymentStatus" to profile.paymentStatus,
+        "courseProgressPercent" to profile.courseProgressPercent,
+        "status" to profile.status,
+        "createdAt" to "__SERVER_TIMESTAMP__",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      )
+    if (ninHmac.isNotBlank() && ninLast4.isNotBlank()) {
+      userFields["ninHmac"] = ninHmac
+      userFields["ninLast4"] = ninLast4
+      userFields["ninVerified"] = ninVerified
+    }
+    upsertFirestoreDocumentWithEmulatorOwner("users/$uid", userFields)
+    upsertFirestoreDocumentWithEmulatorOwner(
+      "directory/$uid",
+      mapOf(
+        "userId" to uid,
+        "fullName" to profile.fullName,
+        "studentIdNumber" to profile.studentIdNumber,
+        "role" to profile.role,
+        "selectedProgrammeTitle" to profile.selectedProgrammeTitle,
+        "isOnline" to true,
+        "lastSeenAt" to "__SERVER_TIMESTAMP__",
+        "updatedAt" to "__SERVER_TIMESTAMP__",
+      ),
+    )
   }
 
   protected suspend fun clearAuthEmulatorAccounts() =

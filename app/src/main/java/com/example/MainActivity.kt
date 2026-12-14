@@ -146,6 +146,7 @@ private fun JyComputersRootContent(
                   currentUserEmail = user.email.orEmpty(),
                   currentUserDisplayName = user.displayName ?: user.email ?: "JY Student",
                   currentUserEmailVerified = user.isEmailVerified,
+                  preferencesManager = PreferencesManager(appContext),
                 )
               }
             },

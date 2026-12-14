@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -106,6 +107,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.screens.AcademicResultsScreen
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.AdminRolesAndLogsScreen
+import com.example.ui.screens.AdminSessionsTimetableScreen
 import com.example.ui.screens.AdminSettingsScreen
 import com.example.ui.screens.AdminStudentsScreen
 import com.example.ui.screens.AnnouncementsScreen
@@ -141,6 +143,7 @@ object AppRoutes {
   const val STUDENT_DASHBOARD = "student_dashboard"
   const val ADMIN_DASHBOARD = "admin_dashboard"
   const val ADMIN_STUDENTS = "admin_students"
+  const val ADMIN_SESSIONS = "admin_sessions"
   const val ADMIN_ROLES = "admin_roles"
   const val INSTRUCTOR_DASHBOARD = "instructor_dashboard"
   const val COURSE_CATALOGUE = "course_catalogue"
@@ -160,7 +163,7 @@ object AppRoutes {
   const val REPORTS = "reports"
 
   val ADMIN_ONLY_ROUTES =
-    setOf(ADMIN_DASHBOARD, ADMIN_STUDENTS, ADMIN_ROLES, ADMIN_SETTINGS, REPORTS, REGISTRATION)
+    setOf(ADMIN_DASHBOARD, ADMIN_STUDENTS, ADMIN_SESSIONS, ADMIN_ROLES, ADMIN_SETTINGS, REPORTS, REGISTRATION)
 }
 
 private data class NavDestination(
@@ -188,6 +191,8 @@ fun AuthenticatedAppShell(
   val userProfileState by mainVm.userProfileState.collectAsStateWithLifecycle()
   val settings by mainVm.institutionSettings.collectAsStateWithLifecycle()
   val programmes by mainVm.programmes.collectAsStateWithLifecycle()
+  val trainingSessions by mainVm.trainingSessions.collectAsStateWithLifecycle()
+  val registrationDraft by mainVm.registrationDraft.collectAsStateWithLifecycle()
   val enrollments by mainVm.enrollments.collectAsStateWithLifecycle()
   val payments by mainVm.payments.collectAsStateWithLifecycle()
   val services by mainVm.services.collectAsStateWithLifecycle()
@@ -201,6 +206,7 @@ fun AuthenticatedAppShell(
   val learningMaterials by mainVm.learningMaterials.collectAsStateWithLifecycle()
   val actionBusy by mainVm.actionBusy.collectAsStateWithLifecycle()
   val mainFeedback by mainVm.feedbackMessage.collectAsStateWithLifecycle()
+  val registrationError by mainVm.registrationError.collectAsStateWithLifecycle()
 
   val announcements by chatVm.announcements.collectAsStateWithLifecycle()
   val notifications by chatVm.notifications.collectAsStateWithLifecycle()
@@ -320,36 +326,16 @@ fun AuthenticatedAppShell(
           programmes = programmes,
           isBusy = actionBusy,
           isAdminAddingStudent = false,
+          trainingSessions = trainingSessions,
+          enrollments = enrollments,
+          draft = registrationDraft,
+          onSaveDraft = { draft -> mainVm.saveRegistrationDraft(draft) },
+          onClearDraft = { mainVm.clearRegistrationDraft() },
+          serverError = registrationError,
+          onClearServerError = { mainVm.clearRegistrationError() },
           onNotify = { msg -> mainVm.postFeedback(msg) },
-          onSubmit = {
-            fullName,
-            gender,
-            dob,
-            phone,
-            email,
-            addr,
-            stateOrigin,
-            lga,
-            nok,
-            nokPhone,
-            photo,
-            prog,
-            level ->
-            mainVm.registerStudent(
-              fullName = fullName,
-              gender = gender,
-              dateOfBirth = dob,
-              phoneNumber = phone,
-              email = email,
-              residentialAddress = addr,
-              stateOfOrigin = stateOrigin,
-              localGovernmentArea = lga,
-              nextOfKin = nok,
-              nextOfKinPhone = nokPhone,
-              passportPhotoBase64 = photo,
-              programme = prog,
-              trainingLevel = level,
-            )
+          onSubmitSubmission = { submission ->
+            mainVm.registerStudentSubmission(submission = submission)
           },
           onSignOutOrCancel = onSignOut,
         )
@@ -421,6 +407,7 @@ fun AuthenticatedAppShell(
             listOf(
               NavDestination(AppRoutes.ADMIN_DASHBOARD, "Dashboard", Icons.Filled.Dashboard),
               NavDestination(AppRoutes.ADMIN_STUDENTS, "Students", Icons.Filled.Group),
+              NavDestination(AppRoutes.ADMIN_SESSIONS, "Sessions & Timetable", Icons.Filled.Schedule),
               NavDestination(AppRoutes.REGISTRATION, "Student Registration", Icons.Filled.PersonAdd),
               NavDestination(AppRoutes.SERVICES, "Services & Invoices", Icons.Filled.Storefront),
               NavDestination(AppRoutes.COURSE_CATALOGUE, "Courses", Icons.Filled.MenuBook),
@@ -484,6 +471,7 @@ fun AuthenticatedAppShell(
             add(Triple(homeRoute, "Dashboard", Icons.Filled.Dashboard))
             if (isAdminVerified) {
               add(Triple(AppRoutes.ADMIN_STUDENTS, "Students", Icons.Filled.Group))
+              add(Triple(AppRoutes.ADMIN_SESSIONS, "Sessions & Timetable", Icons.Filled.Schedule))
               add(Triple(AppRoutes.REGISTRATION, "Student Registration", Icons.Filled.PersonAdd))
             }
             add(Triple(AppRoutes.SERVICES, "Services & Invoices", Icons.Filled.Storefront))
@@ -789,8 +777,10 @@ fun AuthenticatedAppShell(
                         allUsers = allUsersAdmin,
                         programmes = programmes,
                         enrollments = enrollments,
+                        trainingSessions = trainingSessions,
                         isBusy = actionBusy,
                         onOpenAddStudent = { currentRoute = AppRoutes.REGISTRATION },
+                        onOpenSessionsManager = { currentRoute = AppRoutes.ADMIN_SESSIONS },
                         onApproveOrReject = { uid, name, approval ->
                           mainVm.approveOrRejectStudentAdmin(uid, name, approval)
                         },
@@ -801,11 +791,78 @@ fun AuthenticatedAppShell(
                         onUpdateProgress = { uid, name, pct, statusOverride ->
                           mainVm.updateStudentProgressAdmin(uid, name, pct, statusOverride)
                         },
+                        onUpdateScheduleAndStatus = { stu, startD, endD, sessId, sessLbl, loc, mode, status, pract, note ->
+                          mainVm.updateStudentScheduleAndStatusAdmin(
+                            student = stu,
+                            startDate = startD,
+                            expectedEndDate = endD,
+                            trainingSessionId = sessId,
+                            trainingSessionLabel = sessLbl,
+                            trainingLocation = loc,
+                            trainingMode = mode,
+                            trainingStatus = status,
+                            practicalAssignmentsCompleted = pract,
+                            reasonNote = note,
+                          )
+                        },
                         onAssignCourse = { student, prog ->
                           mainVm.assignStudentToCourseAdmin(student, prog)
                         },
                         onDeleteStudent = { uid, name -> mainVm.deleteStudentAdmin(uid, name) },
+                        onCorrectStudentNin = { targetUid, studentName, newNin, reason, onDone ->
+                          mainVm.correctStudentNinAdmin(
+                            targetUid = targetUid,
+                            studentName = studentName,
+                            newNin = newNin,
+                            reason = reason,
+                            onSuccess = onDone,
+                          )
+                        },
                         onNotify = { msg -> mainVm.postFeedback(msg) },
+                      )
+                    }
+
+                  AppRoutes.ADMIN_SESSIONS ->
+                    if (!isAdminVerified) {
+                      AdminAccessDeniedScreen(onReturnHome = { currentRoute = homeRoute })
+                    } else {
+                      AdminSessionsTimetableScreen(
+                        trainingSessions = trainingSessions,
+                        allUsers = allUsersAdmin,
+                        enrollments = enrollments,
+                        programmes = programmes,
+                        isBusy = actionBusy,
+                        onSaveSession = { sess -> mainVm.saveTrainingSessionAdmin(sess) },
+                        onToggleSessionActive = { sess -> mainVm.toggleTrainingSessionActiveAdmin(sess) },
+                        onUpdateStudentScheduleAndStatus = { stu, startD, endD, sessId, sessLbl, loc, mode, status, pract, note ->
+                          mainVm.updateStudentScheduleAndStatusAdmin(
+                            student = stu,
+                            startDate = startD,
+                            expectedEndDate = endD,
+                            trainingSessionId = sessId,
+                            trainingSessionLabel = sessLbl,
+                            trainingLocation = loc,
+                            trainingMode = mode,
+                            trainingStatus = status,
+                            practicalAssignmentsCompleted = pract,
+                            reasonNote = note,
+                          )
+                        },
+                        onConfirmTrainingCompleted = { stu ->
+                          val prog = programmes.firstOrNull { it.id == stu.selectedProgrammeId }
+                          mainVm.updateStudentScheduleAndStatusAdmin(
+                            student = stu,
+                            startDate = stu.startDate,
+                            expectedEndDate = stu.expectedEndDate,
+                            trainingSessionId = stu.trainingSessionId,
+                            trainingSessionLabel = stu.trainingSessionLabel,
+                            trainingLocation = stu.trainingLocation,
+                            trainingMode = stu.trainingMode,
+                            trainingStatus = "completed",
+                            practicalAssignmentsCompleted = prog?.practicalAssignmentsCount ?: stu.practicalAssignmentsCompleted,
+                            reasonNote = "Administrator explicitly confirmed training completion",
+                          )
+                        },
                       )
                     }
 
@@ -883,8 +940,20 @@ fun AuthenticatedAppShell(
                       allUsers = allUsersAdmin,
                       programmes = programmes,
                       enrollments = enrollments,
+                      trainingSessions = trainingSessions,
                       isBusy = actionBusy,
                       onEnroll = { prog -> mainVm.enrollInProgramme(prog) },
+                      onEnrollWithSchedule = { prog, loc, mode, sessId, sessLbl, startD, endD ->
+                        mainVm.enrollInProgramme(
+                          programme = prog,
+                          trainingLocation = loc,
+                          trainingMode = mode,
+                          trainingSessionId = sessId,
+                          trainingSessionLabel = sessLbl,
+                          startDate = startD,
+                          expectedEndDate = endD,
+                        )
+                      },
                       onAssignStudentToCourse = { student, prog ->
                         mainVm.assignStudentToCourseAdmin(student, prog)
                       },
@@ -981,7 +1050,23 @@ fun AuthenticatedAppShell(
                       programmes = programmes,
                       isBusy = actionBusy,
                       onIssueCertificate = { uid, name, sid, pid, pTitle, gradDate ->
-                        mainVm.issueCertificate(uid, name, sid, pid, pTitle, gradDate)
+                        val studentLoc =
+                          allUsersAdmin.firstOrNull { it.userId == uid }?.trainingLocation.orEmpty()
+                        val progDur =
+                          programmes.firstOrNull { it.id == pid }?.duration.orEmpty()
+                        mainVm.issueCertificate(
+                          studentUid = uid,
+                          studentName = name,
+                          studentIdNumber = sid,
+                          programmeId = pid,
+                          programmeTitle = pTitle,
+                          courseDuration = progDur,
+                          trainingLocation = studentLoc,
+                          graduationDate = gradDate,
+                        )
+                      },
+                      onVerifyCertificateCode = { code, onResult ->
+                        mainVm.verifyCertificateByCode(code, onResult)
                       },
                     )
 
@@ -1055,7 +1140,11 @@ fun AuthenticatedAppShell(
                       currentEmail = mainVm.currentUserEmail,
                       themeMode = themeMode,
                       isBusy = actionBusy,
+                      enrollments = enrollments,
                       onUpdateProfile = { updated -> mainVm.updateProfile(updated) },
+                      onLinkLegacyNin = { ninValue, onDone ->
+                        mainVm.linkLegacyStudentNin(nin = ninValue, onSuccess = onDone)
+                      },
                       onThemeModeChange = onThemeModeChange,
                       onNotify = { msg -> mainVm.postFeedback(msg) },
                       onSignOut = onSignOut,
@@ -1089,6 +1178,7 @@ fun AuthenticatedAppShell(
                         attendance = attendance,
                         results = results,
                         certificates = certificates,
+                        trainingSessions = trainingSessions,
                         onNotify = { msg -> mainVm.postFeedback(msg) },
                       )
                     }
@@ -1104,36 +1194,15 @@ fun AuthenticatedAppShell(
                         programmes = programmes,
                         isBusy = actionBusy,
                         isAdminAddingStudent = true,
+                        trainingSessions = trainingSessions,
+                        enrollments = enrollments,
+                        serverError = registrationError,
+                        onClearServerError = { mainVm.clearRegistrationError() },
                         onNotify = { msg -> mainVm.postFeedback(msg) },
-                        onSubmit = {
-                          fullName,
-                          gender,
-                          dob,
-                          phone,
-                          email,
-                          addr,
-                          stateOrigin,
-                          lga,
-                          nok,
-                          nokPhone,
-                          photo,
-                          prog,
-                          level ->
+                        onSubmitSubmission = { submission ->
                           val syntheticUid = "stu_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-                          mainVm.registerStudent(
-                            fullName = fullName,
-                            gender = gender,
-                            dateOfBirth = dob,
-                            phoneNumber = phone,
-                            email = email,
-                            residentialAddress = addr,
-                            stateOfOrigin = stateOrigin,
-                            localGovernmentArea = lga,
-                            nextOfKin = nok,
-                            nextOfKinPhone = nokPhone,
-                            passportPhotoBase64 = photo,
-                            programme = prog,
-                            trainingLevel = level,
+                          mainVm.registerStudentSubmission(
+                            submission = submission,
                             targetUid = syntheticUid,
                             onSuccess = {
                               currentRoute = AppRoutes.ADMIN_STUDENTS
@@ -1287,6 +1356,7 @@ private fun screenTitleForRoute(route: String): String =
     AppRoutes.STUDENT_DASHBOARD -> "Student Dashboard"
     AppRoutes.ADMIN_DASHBOARD -> "Admin Dashboard"
     AppRoutes.ADMIN_STUDENTS -> "Student Management"
+    AppRoutes.ADMIN_SESSIONS -> "Sessions & Timetable"
     AppRoutes.ADMIN_ROLES -> "Instructors & Audit Logs"
     AppRoutes.INSTRUCTOR_DASHBOARD -> "Instructor Dashboard"
     AppRoutes.COURSE_CATALOGUE -> "Courses & Materials"

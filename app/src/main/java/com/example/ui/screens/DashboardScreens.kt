@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -114,13 +116,18 @@ fun StudentDashboardScreen(
   val attendancePct =
     if (attendance.isEmpty()) 100 else ((presentCount * 100f) / attendance.size).toInt()
   val matchedProg = programmes.firstOrNull { it.id == profile?.selectedProgrammeId }
+  val activeEnr =
+    enrollments.firstOrNull { it.programmeId == profile?.selectedProgrammeId }
+      ?: enrollments.firstOrNull()
+  val hasPendingPayment = payments.any { it.status == "pending" }
+  val hasRejectedOnly = payments.isNotEmpty() && payments.all { it.status == "rejected" }
   val effectivePayStatus =
-    when {
-      totalFee > 0 && totalPaid >= totalFee -> "PAID"
-      payments.any { it.status == "pending" } -> "PENDING VERIFICATION"
-      totalPaid > 0 -> "PARTIAL"
-      else -> (profile?.paymentStatus ?: "unpaid").uppercase()
-    }
+    JyCatalogDefaults.derivePaymentDisplayStatus(
+      totalFeeNaira = totalFee,
+      amountPaidNaira = totalPaid,
+      hasPendingVerification = hasPendingPayment,
+      hasRejectedOnly = hasRejectedOnly,
+    ).uppercase()
 
   LazyColumn(
     modifier = Modifier.fillMaxSize().testTag("student_dashboard_list"),
@@ -152,7 +159,7 @@ fun StudentDashboardScreen(
             )
             Text(
               text =
-                "Level: ${profile?.trainingLevel ?: "Beginner"} • Duration: ${matchedProg?.duration ?: "Active Term"}",
+                "Level: ${profile?.trainingLevel ?: "Beginner"} • Duration: ${profile?.trainingDuration?.ifBlank { matchedProg?.duration } ?: "Active Term"}",
               style = MaterialTheme.typography.bodySmall,
               color = Color.White.copy(alpha = 0.88f),
             )
@@ -166,8 +173,8 @@ fun StudentDashboardScreen(
               )
               StatusPill(
                 text = "PAY: $effectivePayStatus",
-                containerColor = if (effectivePayStatus == "PAID") JyEmeraldContainer else Color.White.copy(alpha = 0.2f),
-                contentColor = if (effectivePayStatus == "PAID") JyEmerald else Color.White,
+                containerColor = if (effectivePayStatus == "FULLY PAID") JyEmeraldContainer else Color.White.copy(alpha = 0.2f),
+                contentColor = if (effectivePayStatus == "FULLY PAID") JyEmerald else Color.White,
               )
             }
           }
@@ -176,6 +183,27 @@ fun StudentDashboardScreen(
     }
 
     if (profile != null) {
+      val effLocation =
+        profile.trainingLocation.ifBlank { activeEnr?.trainingLocation.orEmpty() }.ifBlank { JyCatalogDefaults.LOCATION_ABUJA }
+      val effMode =
+        profile.trainingMode.ifBlank { activeEnr?.trainingMode.orEmpty() }.ifBlank { JyCatalogDefaults.MODE_PHYSICAL }
+      val effSession =
+        profile.trainingSessionLabel.ifBlank { activeEnr?.trainingSessionLabel.orEmpty() }.ifBlank { "Assigned at Campus" }
+      val effStart =
+        profile.startDate.ifBlank { activeEnr?.startDate.orEmpty() }.ifBlank { profile.registrationDate }
+      val effEnd =
+        profile.expectedEndDate.ifBlank { activeEnr?.expectedEndDate.orEmpty() }.ifBlank { "-" }
+      val trainingStatusText =
+        JyCatalogDefaults.formatTrainingStatusLabel(
+          profile.trainingStatus.ifBlank { activeEnr?.trainingStatus }
+        )
+      val practicalsTotal =
+        (activeEnr?.practicalAssignmentsTotal ?: 0).takeIf { it > 0 }
+          ?: matchedProg?.practicalAssignmentsCount
+          ?: 0
+      val practicalsDone = maxOf(profile.practicalAssignmentsCompleted, activeEnr?.practicalAssignmentsCompleted ?: 0)
+      val balanceDueDate = activeEnr?.balanceDueDate.orEmpty()
+
       item {
         Card(
           modifier = Modifier.fillMaxWidth(),
@@ -188,12 +216,21 @@ fun StudentDashboardScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("Training Course Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-              Text(
-                "${profile.courseProgressPercent}%",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
+              Text("Training Schedule & Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              StatusPill(
+                text = trainingStatusText.uppercase(),
+                containerColor =
+                  when (profile.trainingStatus) {
+                    "completed" -> JyEmeraldContainer
+                    "suspended", "withdrawn" -> JyCrimsonContainer
+                    else -> MaterialTheme.colorScheme.primaryContainer
+                  },
+                contentColor =
+                  when (profile.trainingStatus) {
+                    "completed" -> JyEmerald
+                    "suspended", "withdrawn" -> JyCrimson
+                    else -> MaterialTheme.colorScheme.onPrimaryContainer
+                  },
               )
             }
             LinearProgressIndicator(
@@ -201,20 +238,68 @@ fun StudentDashboardScreen(
               modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(999.dp)),
             )
             Text(
-              "Phone: ${profile.phoneNumber} • State/LGA: ${profile.stateOfOrigin}${if (profile.localGovernmentArea.isNotBlank()) " / ${profile.localGovernmentArea}" else ""}",
+              "Course Progress: ${profile.courseProgressPercent}%${if (practicalsTotal > 0) " • Practicals: $practicalsDone / $practicalsTotal" else ""}",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              "Campus: $effLocation • Mode: $effMode",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+              "Session: $effSession",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(
-              onClick = {
-                val pdf = ExportAndPdfUtil.generateStudentProfilePdf(context, profile, enrollments, settings)
-                ExportAndPdfUtil.shareFile(context, pdf, "application/pdf", "Share Registration Sheet")
-              },
-              modifier = Modifier.fillMaxWidth().testTag("download_student_reg_pdf"),
-            ) {
-              Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Download Registration Information (PDF)")
+            Text(
+              "Training Dates: $effStart -> $effEnd",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (totalOutstanding > 0L && balanceDueDate.isNotBlank()) {
+              Text(
+                "Tuition Balance (${JyCatalogDefaults.formatNaira(totalOutstanding)}) Due By: $balanceDueDate",
+                style = MaterialTheme.typography.labelSmall,
+                color = JyGold,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+            val certStatus =
+              when {
+                certificates.isNotEmpty() -> "Certificate Issued (${certificates.size})"
+                profile.trainingStatus == "completed" || profile.status == "graduated" ->
+                  "Training Confirmed Complete • Eligible for Certificate"
+                else -> "Certificate unlocks after Admin completion confirmation"
+              }
+            Text(
+              certStatus,
+              style = MaterialTheme.typography.labelSmall,
+              color = if (certificates.isNotEmpty() || profile.trainingStatus == "completed") JyEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(
+                onClick = {
+                  val pdf = ExportAndPdfUtil.generateStudentProfilePdf(context, profile, enrollments, settings)
+                  ExportAndPdfUtil.shareFile(context, pdf, "application/pdf", "Share Registration Sheet")
+                },
+                modifier = Modifier.weight(1f).testTag("download_student_reg_pdf"),
+              ) {
+                Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Share PDF")
+              }
+              OutlinedButton(
+                onClick = {
+                  val pdf = ExportAndPdfUtil.generateStudentProfilePdf(context, profile, enrollments, settings)
+                  ExportAndPdfUtil.printPdfFile(context, pdf, "JY-COMPUTERS Registration_${profile.studentIdNumber}")
+                },
+                modifier = Modifier.weight(1f).testTag("print_student_reg_pdf"),
+              ) {
+                Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Print Sheet")
+              }
             }
           }
         }
@@ -538,6 +623,7 @@ fun AdminDashboardScreen(
       val tools =
         listOf(
           Triple("Manage Students", Icons.Filled.Group, "admin_students"),
+          Triple("Sessions & Shifts", Icons.Filled.Schedule, "admin_sessions"),
           Triple("Register Student", Icons.Filled.PersonAdd, "add_student"),
           Triple("Services & Invoices", Icons.Filled.Storefront, "services"),
           Triple("Courses", Icons.Filled.MenuBook, "course_catalogue"),

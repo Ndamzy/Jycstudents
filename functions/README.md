@@ -1,6 +1,6 @@
 # JY-COMPUTERS Firebase Cloud Function (`adminAuth`)
 
-Self-contained Firebase Cloud Functions (Gen 2) deployment package for the JY-COMPUTERS single-owner administrator authentication and payment verification service.
+Self-contained Firebase Cloud Functions (Gen 2) deployment package for the JY-COMPUTERS single-owner administrator authentication, unique NIN student registration (`/students/register-nin`, `/students/verify-legacy-nin`, `/admin/students/nin-correction`), and payment verification service.
 
 ## Pinned Firebase Identity
 
@@ -17,11 +17,12 @@ Self-contained Firebase Cloud Functions (Gen 2) deployment package for the JY-CO
    cd functions && npm install && cd ..
    ```
 
-2. **Create `functions/.env` with a strong session secret (minimum 16 chars; 64 hex chars recommended):**
+2. **Create `functions/.env` with two separate, strong random secrets (minimum 32 chars each; 64 hex chars recommended):**
    ```bash
    cp functions/.env.example functions/.env
-   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-   # Put the generated value into functions/.env as ADMIN_SESSION_SECRET=...
+   node -e "console.log('ADMIN_SESSION_SECRET=' + require('crypto').randomBytes(32).toString('hex'))"
+   node -e "console.log('NIN_HMAC_SECRET=' + require('crypto').randomBytes(32).toString('hex'))"
+   # Put both distinct values into functions/.env (never reuse ADMIN_SESSION_SECRET for NIN_HMAC_SECRET)
    ```
 
 3. **Enable Firebase Phone Authentication (for SMS OTP) and/or provision owner password hash (`07031677024`) and custom claims:**
